@@ -1,5 +1,6 @@
 """명령줄 실행
-python -m aidr scan <폴더> [--hashes 목록 ...] [--rules 규칙] [--out 결과.json]
+python -m aidr scan <폴더> [--hashes 목록 ...] [--rules 규칙] [--models 모델 폴더] [--quarantine] [--out 결과.json]
+python -m aidr quarantine list | restore <격리 ID>
 python -m aidr update   (MalwareBazaar 해시 목록 갱신)
 python -m aidr features <폴더> --out 특징.jsonl [--limit N] [--label 0] [--recursive]   (PE 특징 추출 + 요약)
 """
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # 기본: 저장소의 고정 목록(EICAR) + 저장소 바깥의 MalwareBazaar 누적 목록
 DEFAULT_HASHES = [ROOT / "hashes" / "known_bad.txt", feeds.DEFAULT_OUT]
 DEFAULT_RULES = ROOT / "rules" / "aidr.yar"
+DEFAULT_MODELS = Path(r"C:\airm\models")  # 저장소 바깥
 
 
 def load_all_hashes(paths):
@@ -44,7 +46,12 @@ def main(argv=None) -> int:
     )
     scan.add_argument("--rules", type=Path, default=DEFAULT_RULES)
     scan.add_argument("--out", type=Path, help="결과 JSON 파일 경로 (없으면 화면에 출력)")
+    scan.add_argument("--models", type=Path, default=DEFAULT_MODELS, help="ML 모델 폴더 (없으면 ML 생략)")
+    scan.add_argument("--quarantine", action="store_true", help="악성 판정 파일을 격리")
 
+    q = sub.add_parser("quarantine", help="격리 목록 보기, 복구")
+    q.add_argument("action", choices=["list", "restore"])
+    q.add_argument("qid", nargs="?", help="restore할 격리 ID")
     sub.add_parser("update", help="MalwareBazaar 해시 목록 갱신")
 
     feat = sub.add_parser("features", help="폴더의 exe·dll에서 EMBER 형식 특징 추출")
@@ -59,7 +66,22 @@ def main(argv=None) -> int:
     if args.command == "update":
         feeds.main()
         return 0
-
+    if args.command == "quarantine":
+        from aidr import quarantine
+        if args.action == "list":
+            for item in quarantine.list_items():
+                print(item.get("id"), item.get("quarantined_at", ""), Path(item.get("original_path", "?")).name, item.get("reason", ""))
+            return 0
+        if not args.qid:
+            print("restore에는 격리 ID가 필요함", file=sys.stderr)
+            return 2
+        try:
+            target = quarantine.restore(args.qid)
+        except quarantine.QuarantineError as e:
+            print(f"복구 실패: {e}", file=sys.stderr)
+            return 1
+        print(f"복구 완료: {target}")
+        return 0
     if args.command == "features":
         from aidr import pe_features  # thrember가 무거워서 이 명령에서만 불러온다
         if not args.folder.is_dir():
@@ -82,7 +104,15 @@ def main(argv=None) -> int:
         rules = load_rules(args.rules)
     else:
         print(f"YARA 규칙 파일 없음, YARA 검사 생략: {args.rules}", file=sys.stderr)
-    report = scan_folder(args.folder, bad, rules)
+    model = None
+    if (args.models / "thresholds.json").exists():
+        from aidr.ml_score import Model
+        model = Model.load(args.models)  # 모델 해시가 다르면 여기서 멈춤 (ValueError)
+    else:
+        print(f"ML 모델 없음, ML 판정 생략: {args.models}", file=sys.stderr)
+    report = scan_folder(args.folder, bad, rules, model)
+    if args.quarantine:
+        _quarantine_malicious(report)
     text = json.dumps(report, ensure_ascii=False, indent=2)
 
     if args.out:
@@ -93,6 +123,16 @@ def main(argv=None) -> int:
         print(text)
     return 0
 
+def _quarantine_malicious(report):
+    """악성 판정만 격리한다. 결과에 격리 ID나 실패 이유를 남긴다."""
+    from aidr import quarantine
+    for r in report["results"]:
+        if r["verdict"] != "악성":
+            continue
+        try:
+            r["quarantine_id"] = quarantine.quarantine(Path(r["path"]), quarantine.DEFAULT_DIR, reason="; ".join(r["reasons"]))
+        except (quarantine.QuarantineError, OSError) as e:
+            r["quarantine_error"] = str(e) or type(e).__name__
 
 if __name__ == "__main__":
     sys.exit(main())

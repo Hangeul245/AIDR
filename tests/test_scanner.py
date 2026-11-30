@@ -47,7 +47,84 @@ def test_cli_writes_json(tmp_path):
     empty_list = tmp_path / "empty.txt"
     empty_list.write_text("", encoding="utf-8")
 
-    assert main(["scan", str(target), "--hashes", str(empty_list), "--out", str(out)]) == 0
+    assert main(["scan", str(target), "--hashes", str(empty_list), "--models", str(tmp_path / "no_models"),
+                 "--out", str(out)]) == 0
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["total"] == 1
     assert set(report["summary"]) == {"정상", "검토 필요", "의심", "악성"}
+
+class FakeModel:
+    def __init__(self, result):
+        self.result = result
+
+    def level_of(self, path):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def _pe(tmp_path, name="a.exe"):
+    # filetype.identify가 pe로 보는 최소 구조: MZ + e_lfanew(0x40) + PE 서명
+    f = tmp_path / name
+    data = bytearray(0x80)
+    data[0:2] = b"MZ"
+    data[0x3C:0x40] = (0x40).to_bytes(4, "little")
+    data[0x40:0x44] = b"PE\x00\x00"
+    f.write_bytes(bytes(data))
+    return f
+
+
+def test_ml_service_level_is_malicious(tmp_path):
+    r = scanner.scan_file(_pe(tmp_path), set(), model=FakeModel("service"))
+    assert r["verdict"] == "악성"
+
+
+def test_ml_failure_is_review(tmp_path):
+    from aidr.ml_score import MLError
+    r = scanner.scan_file(_pe(tmp_path), set(), model=FakeModel(MLError("크기 초과")))
+    assert r["verdict"] == "검토 필요"
+
+
+def test_ml_skip_is_note_not_signal(tmp_path):
+    r = scanner.scan_file(_pe(tmp_path), set(), model=FakeModel("skip"))
+    assert r["verdict"] == "정상"
+    assert r["signals"] == []
+    assert r["notes"] == ["ML 대상 아님 (32비트 아님)"]
+
+
+def test_ml_not_called_for_non_pe(tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("hello", encoding="utf-8")
+    r = scanner.scan_file(f, set(), model=FakeModel(RuntimeError("불리면 안 됨")))
+    assert r["verdict"] == "정상"
+
+
+def test_yara_read_failure_is_review(tmp_path, monkeypatch):
+    f = tmp_path / "a.txt"
+    f.write_text("x", encoding="utf-8")
+
+    def boom(rules, path, timeout=10):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(scanner, "match_file", boom)
+    r = scanner.scan_file(f, set(), rules=object())
+    assert r["verdict"] == "검토 필요"
+
+def test_cli_quarantine_only_malicious(tmp_path, monkeypatch):
+    from aidr import quarantine
+    monkeypatch.setattr(quarantine, "DEFAULT_DIR", tmp_path / "quar")
+    target = tmp_path / "target"
+    target.mkdir()
+    bad = target / "bad.bin"
+    bad.write_bytes(b"pretend malicious")
+    good = target / "good.txt"
+    good.write_text("hello", encoding="utf-8")
+    hl = tmp_path / "bad.txt"
+    hl.write_text(hashes.sha256_file(bad) + "\n", encoding="utf-8")
+    out = tmp_path / "r.json"
+
+    assert main(["scan", str(target), "--hashes", str(hl), "--models", str(tmp_path / "no_models"),
+                 "--quarantine", "--out", str(out)]) == 0
+    assert not bad.exists() and good.exists()
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert sum("quarantine_id" in r for r in report["results"]) == 1
