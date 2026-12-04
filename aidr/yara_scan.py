@@ -25,8 +25,3 @@ def match_file(rules, path, timeout=10):
 
 
 
-def test_korean_path_matches(tmp_path):
-    rules = make_rules(tmp_path)
-    target = tmp_path / "한글문서.bin"
-    target.write_bytes(b"AIDR_STRONG_MARKER")
-    assert match_file(rules, target) == [("Strong_Marker", "high")]

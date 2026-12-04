@@ -44,7 +44,7 @@ def _init_worker():
     import thrember
     _extractor = thrember.PEFeatureExtractor()
 
-def vectorize_subset(files, out_dir, name,      processes=None, require_type=False):
+def vectorize_subset(files, out_dir, name, processes=None, require_type=False):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     x_path = out_dir / f"X_{name}.dat"
