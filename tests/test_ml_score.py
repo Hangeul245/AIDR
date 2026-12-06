@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from aidr import ml_score, pe_features
+from aidr import isolate, ml_score, pe_features
 from aidr.ml_score import MLError, Model
 
 LEVELS = {"service": {"threshold": 0.9}, "suspicious": {"threshold": 0.7}, "research": {"threshold": 0.5}}
@@ -28,25 +28,25 @@ def raw(machine):
 
 
 def test_i386_is_scored(monkeypatch):
-    monkeypatch.setattr(pe_features, "extract_file", lambda p: raw(ml_score.I386))
+    monkeypatch.setattr(isolate, "extract_pe_raw", lambda p: raw(ml_score.I386))
     assert Model(FakeBooster(0.95), LEVELS, FakeExtractor()).level_of("x") == "service"
     assert Model(FakeBooster(0.1), LEVELS, FakeExtractor()).level_of("x") is None
 
 
 def test_not_i386_is_skipped(monkeypatch):
-    monkeypatch.setattr(pe_features, "extract_file", lambda p: raw("IMAGE_FILE_MACHINE_AMD64"))
+    monkeypatch.setattr(isolate, "extract_pe_raw", lambda p: raw("IMAGE_FILE_MACHINE_AMD64"))
     assert Model(FakeBooster(RuntimeError("불리면 안 됨")), LEVELS, FakeExtractor()).level_of("x") == "skip"
 
 
 def test_feature_error_becomes_ml_error(monkeypatch):
     def boom(p):
         raise pe_features.FeatureError("크기 초과 (1바이트)")
-    monkeypatch.setattr(pe_features, "extract_file", boom)
+    monkeypatch.setattr(isolate, "extract_pe_raw", boom)
     with pytest.raises(MLError):
         Model(FakeBooster(0.5), LEVELS, FakeExtractor()).level_of("x")
 
 
 def test_predict_error_becomes_ml_error(monkeypatch):
-    monkeypatch.setattr(pe_features, "extract_file", lambda p: raw(ml_score.I386))
+    monkeypatch.setattr(isolate, "extract_pe_raw", lambda p: raw(ml_score.I386))
     with pytest.raises(MLError):
         Model(FakeBooster(ValueError("bad")), LEVELS, FakeExtractor()).level_of("x")

@@ -7,7 +7,7 @@
 """
 import numpy as np
 
-from aidr import pe_features
+from aidr import isolate, pe_features
 from aidr.verdict import ml_level
 
 I386 = "IMAGE_FILE_MACHINE_I386"
@@ -32,7 +32,7 @@ class Model:
     def level_of(self, path):
         """파일 → ML 단계 이름 또는 None. 32비트가 아니면 "skip"."""
         try:
-            raw = pe_features.extract_file(path)
+            raw = isolate.extract_pe_raw(path)  # 파싱은 작업 프로세스에서
         except pe_features.FeatureError as e:
             raise MLError(str(e)) from None
         machine = raw.get("header", {}).get("coff", {}).get("machine")

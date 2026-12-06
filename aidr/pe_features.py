@@ -28,21 +28,29 @@ def _get_extractor():
     return _extractor
 
 
-def extract_file(path):
-    """PE 파일 하나의 raw 특징(dict). 실패하면 FeatureError."""
-    path = Path(path)
-    try:
-        size = path.stat().st_size
-        if size > MAX_BYTES:
-            raise FeatureError(f"크기 초과 ({size}바이트)")
-        bytez = path.read_bytes()
-    except OSError as e:
-        raise FeatureError(f"읽기 실패: {type(e).__name__}") from None
+def extract_bytes(bytez):
+    """바이트 → PE raw 특징(dict). 실패하면 FeatureError. (작업 프로세스 안에서 쓴다)"""
     try:
         return _get_extractor().raw_features(bytez)
     except Exception as e:  # 외부 파서가 망가진 파일에서 어떤 예외를 낼지 모름
         raise FeatureError(f"추출 실패: {type(e).__name__}") from None
 
+
+def extract_file(path):
+    """PE 파일 하나의 raw 특징(dict). 실패하면 FeatureError."""
+    return extract_bytes(read_checked(path))
+
+
+def read_checked(path):
+    """크기를 먼저 보고 읽는다. 너무 크거나 못 읽으면 FeatureError. (본 프로세스에서 쓴다)"""
+    path = Path(path)
+    try:
+        size = path.stat().st_size
+        if size > MAX_BYTES:
+            raise FeatureError(f"크기 초과 ({size}바이트)")
+        return path.read_bytes()
+    except OSError as e:
+        raise FeatureError(f"읽기 실패: {type(e).__name__}") from None
 
 def extract_folder(root, out_path, limit=None, label=None, recursive=False):
     """폴더의 exe·dll에서 특징을 뽑아 JSONL(한 줄 = 파일 하나)로 저장한다.
