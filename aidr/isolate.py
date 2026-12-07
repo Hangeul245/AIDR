@@ -1,39 +1,104 @@
 """파싱을 별도 작업 프로세스에서 돌린다 (파서 격리, 4주차).
 
-- 작업 프로세스가 시간 초과, 크래시, 이상한 출력을 내면 IsolationError → scanner가 검토 필요로 처리
-- 경계를 넘는 건 stdin 바이트와 stdout JSON뿐이다
+- 작업 프로세스는 한 번 띄워 두고 재사용한다 (12/6 측정: 파일마다 새로 띄우면 2초대)
+- 시간 초과, 크래시, 이상한 출력 → IsolationError (그 파일만 검토 필요), 작업 프로세스는 죽이고 다음 요청 때 새로 띄움
+- 경계를 넘는 건 요청 머리 + 바이트, 응답 JSON 한 줄뿐이다
 - 파일 읽기는 본 프로세스, 파싱은 작업 프로세스 (나중에 AppContainer 안에서는 사용자 파일을 못 읽으므로)
 """
+import atexit
 import json
 import subprocess
 import sys
+import threading
 
 from aidr import pe_features
 
 DEFAULT_TIMEOUT = 30  # 초. 실제 파일 크기를 보고 다시 정한다
-WORKER_CMD = [sys.executable, "-m", "aidr.isolate_worker"]  # 테스트에서 가짜 작업 프로세스로 바꾼다
+WORKER_CMD = [sys.executable, "-m", "aidr.isolate_worker"]
 
 
 class IsolationError(Exception):
     pass
 
 
+class Worker:
+    """상주 작업 프로세스 하나. 실패하면 죽이고, 다음 요청 때 새로 띄운다."""
+
+    def __init__(self, cmd=None):
+        self.cmd = cmd          # None이면 WORKER_CMD
+        self.proc = None
+        self.started = 0        # 몇 번 띄웠는지 (테스트·측정용)
+
+    def _start(self):
+        self.proc = subprocess.Popen(self.cmd or WORKER_CMD, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.started += 1
+
+    def kill(self):
+        if self.proc is not None:
+            self.proc.kill()
+            self.proc.wait()
+            self.proc = None
+
+    def close(self):
+        """정상 종료: stdin을 닫으면 작업 프로세스가 EOF를 보고 끝난다."""
+        if self.proc is not None:
+            try:
+                self.proc.stdin.close()
+                self.proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                self.proc.kill()
+                self.proc.wait()
+            self.proc = None
+
+    def request(self, task, data, timeout=DEFAULT_TIMEOUT):
+        """요청 하나를 보내고 결과 dict를 돌려준다."""
+        if self.proc is None or self.proc.poll() is not None:
+            self._start()
+        proc = self.proc
+        header = json.dumps({"task": task, "size": len(data)}).encode("ascii") + b"\n"
+        box = []
+
+        def talk():
+            try:
+                proc.stdin.write(header + data)
+                proc.stdin.flush()
+                box.append(proc.stdout.readline())
+            except (OSError, ValueError):   # 파이프가 끊겼거나 닫힘
+                box.append(b"")
+
+        t = threading.Thread(target=talk, daemon=True)
+        t.start()
+        t.join(timeout)
+        if t.is_alive():
+            self.kill()
+            raise IsolationError(f"시간 초과 ({timeout}초)")
+        line = box[0]
+        if not line:
+            try:
+                code = proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                code = None
+            self.kill()
+            raise IsolationError(f"작업 프로세스 비정상 종료 (코드 {code})")
+        try:
+            result = json.loads(line)
+        except ValueError:
+            self.kill()
+            raise IsolationError("작업 프로세스 출력이 JSON이 아님") from None
+        if not isinstance(result, dict):
+            self.kill()
+            raise IsolationError("작업 프로세스 출력 형식 오류")
+        return result
+
+
+_worker = Worker()
+atexit.register(_worker.close)
+
+
 def run_isolated(task, data, timeout=DEFAULT_TIMEOUT):
-    """task를 작업 프로세스에서 실행하고 결과 dict를 돌려준다."""
-    cmd = WORKER_CMD + [task]
-    try:
-        proc = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise IsolationError(f"시간 초과 ({timeout}초)") from None
-    if proc.returncode != 0:
-        raise IsolationError(f"작업 프로세스 비정상 종료 (코드 {proc.returncode})")
-    try:
-        result = json.loads(proc.stdout)
-    except ValueError:
-        raise IsolationError("작업 프로세스 출력이 JSON이 아님") from None
-    if not isinstance(result, dict):
-        raise IsolationError("작업 프로세스 출력 형식 오류")
-    return result
+    """task를 상주 작업 프로세스에서 실행하고 결과 dict를 돌려준다."""
+    return _worker.request(task, data, timeout)
 
 
 def extract_pe_raw(path, timeout=DEFAULT_TIMEOUT):

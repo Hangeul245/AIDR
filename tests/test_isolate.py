@@ -9,51 +9,70 @@ from aidr.isolate import IsolationError
 
 FAKE = '''
 import json, os, sys
-task = sys.argv[1]
-data = sys.stdin.buffer.read()
-if task == "echo":
-    print(json.dumps({"ok": True, "result": {"n": len(data)}}))
-elif task == "loop":
-    while True:
-        pass
-elif task == "crash":
-    os._exit(3)
-elif task == "garbage":
-    print("not json")
-elif task == "list":
-    print("[1, 2]")
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+while True:
+    header = inp.readline()
+    if not header:
+        break
+    req = json.loads(header)
+    data = inp.read(req["size"])
+    task = req["task"]
+    if task == "echo":
+        out.write(json.dumps({"ok": True, "result": {"n": len(data), "pid": os.getpid()}}).encode() + b"\\n")
+    elif task == "loop":
+        while True:
+            pass
+    elif task == "crash":
+        os._exit(3)
+    elif task == "garbage":
+        out.write(b"not json\\n")
+    elif task == "list":
+        out.write(b"[1, 2]\\n")
+    out.flush()
 '''
 
 
 @pytest.fixture
-def fake(tmp_path, monkeypatch):
+def worker(tmp_path):
     p = tmp_path / "fake_worker.py"
     p.write_text(FAKE, encoding="utf-8")
-    monkeypatch.setattr(isolate, "WORKER_CMD", [sys.executable, str(p)])
+    w = isolate.Worker([sys.executable, str(p)])
+    yield w
+    w.close()
 
 
-def test_result_comes_back(fake):
-    assert isolate.run_isolated("echo", b"abc") == {"ok": True, "result": {"n": 3}}
+def test_result_comes_back(worker):
+    assert worker.request("echo", b"abc")["result"]["n"] == 3
 
 
-def test_timeout_is_isolation_error(fake):
+def test_worker_is_reused(worker):
+    pids = {worker.request("echo", b"x")["result"]["pid"] for _ in range(3)}
+    assert len(pids) == 1
+    assert worker.started == 1
+
+
+def test_timeout_then_new_worker(worker):
     with pytest.raises(IsolationError, match="시간 초과"):
-        isolate.run_isolated("loop", b"", timeout=1)
+        worker.request("loop", b"", timeout=1)
+    assert worker.request("echo", b"ab")["result"]["n"] == 2
+    assert worker.started == 2
 
 
-def test_crash_is_isolation_error(fake):
+def test_crash_then_new_worker(worker):
     with pytest.raises(IsolationError, match="비정상 종료"):
-        isolate.run_isolated("crash", b"")
+        worker.request("crash", b"")
+    assert worker.request("echo", b"ab")["result"]["n"] == 2
+    assert worker.started == 2
 
 
-def test_not_json_is_isolation_error(fake):
+def test_not_json_is_isolation_error(worker):
     with pytest.raises(IsolationError, match="JSON"):
-        isolate.run_isolated("garbage", b"")
+        worker.request("garbage", b"")
 
 
-def test_not_dict_is_isolation_error(fake):
+def test_not_dict_is_isolation_error(worker):
     with pytest.raises(IsolationError, match="형식"):
-        isolate.run_isolated("list", b"")
+        worker.request("list", b"")
 
 
 def test_real_worker_rejects_unknown_task():
@@ -61,13 +80,27 @@ def test_real_worker_rejects_unknown_task():
         isolate.run_isolated("no_such_task", b"")
 
 
-def test_worker_reports_feature_error(monkeypatch, capsys):
+def test_print_in_task_does_not_break_protocol():
+    code = ("import sys; from aidr import isolate_worker as w; "
+            "w.TASKS['noisy'] = lambda d: print('noise', flush=True) or {'n': len(d)}; sys.exit(w.main())")
+    w = isolate.Worker([sys.executable, "-c", code])
+    try:
+        assert w.request("noisy", b"ab") == {"ok": True, "result": {"n": 2}}
+    finally:
+        w.close()
+
+
+def test_serve_reports_feature_error(monkeypatch):
     def boom(data):
         raise pe_features.FeatureError("추출 실패: ValueError")
     monkeypatch.setattr(isolate_worker, "TASKS", {"pe_raw": boom})
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"MZ")))
-    assert isolate_worker.main(["pe_raw"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"ok": False, "error": "추출 실패: ValueError"}
+    out = io.BytesIO()
+    assert isolate_worker.serve(io.BytesIO(b'{"task": "pe_raw", "size": 2}\nMZ'), out) == 0
+    assert json.loads(out.getvalue()) == {"ok": False, "error": "추출 실패: ValueError"}
+
+
+def test_serve_rejects_bad_header():
+    assert isolate_worker.serve(io.BytesIO(b"garbage\n"), io.BytesIO()) == 2
 
 
 def test_extract_pe_raw_maps_failures(tmp_path, monkeypatch):
