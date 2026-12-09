@@ -111,3 +111,15 @@ def extract_pe_raw(path, timeout=DEFAULT_TIMEOUT):
     if out.get("ok") is not True or not isinstance(out.get("result"), dict):
         raise pe_features.FeatureError("추출 실패 (작업 프로세스)")  # 작업 프로세스가 준 문자열은 옮기지 않는다
     return out["result"]
+
+
+def run_task(task, path, timeout=DEFAULT_TIMEOUT):
+    """경로 → 작업 결과 dict (스크립트·매크로 검사용). 읽기는 여기서, 검사는 작업 프로세스에서.
+
+    실패는 IsolationError 또는 FeatureError(읽기 실패). 작업 프로세스가 보낸 오류 문자열은 옮기지 않는다.
+    """
+    bytez = pe_features.read_checked(path)
+    out = run_isolated(task, bytez, timeout)
+    if out.get("ok") is not True or not isinstance(out.get("result"), dict):
+        raise IsolationError("검사 실패 (작업 프로세스)")
+    return out["result"]

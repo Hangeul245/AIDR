@@ -128,3 +128,49 @@ def test_cli_quarantine_only_malicious(tmp_path, monkeypatch):
     assert not bad.exists() and good.exists()
     report = json.loads(out.read_text(encoding="utf-8"))
     assert sum("quarantine_id" in r for r in report["results"]) == 1
+
+def _one(tmp_path, name, data, **kw):
+    (tmp_path / name).write_bytes(data)
+    return scanner.scan_folder(tmp_path, set(), **kw)["results"][0]
+
+
+def test_normal_text_has_checks(tmp_path):
+    r = _one(tmp_path, "a.txt", b"hello")
+    assert r["verdict"] == "정상"
+    assert r["checks"][0] == "악성 해시 목록: 불일치"
+    assert "ML: 안 함 (PE 아님)" in r["checks"]
+
+
+def test_script_signals_raise_to_suspicious(tmp_path, monkeypatch):
+    from aidr import isolate
+    monkeypatch.setattr(isolate, "run_task", lambda task, path: {"signals": ["스크립트: 다운로드", "스크립트: 코드 실행"], "decoded": 0})
+    r = _one(tmp_path, "a.ps1", b"whatever")
+    assert r["verdict"] == "의심"
+    assert "스크립트 검사: 신호 2개" in r["checks"]
+
+
+def test_unknown_signal_from_worker_is_rejected(tmp_path, monkeypatch):
+    from aidr import isolate
+    monkeypatch.setattr(isolate, "run_task", lambda task, path: {"signals": ["<공격자 문자열>"]})
+    r = _one(tmp_path, "a.ps1", b"whatever")
+    assert r["verdict"] == "검토 필요"
+    assert "<공격자 문자열>" not in json.dumps(r, ensure_ascii=False)
+
+
+def test_extract_failure_is_review(tmp_path, monkeypatch):
+    from aidr import isolate
+
+    def boom(task, path):
+        raise isolate.IsolationError("검사 실패 (작업 프로세스)")
+
+    monkeypatch.setattr(isolate, "run_task", boom)
+    r = _one(tmp_path, "a.ps1", b"whatever")
+    assert r["verdict"] == "검토 필요"
+    assert "스크립트·매크로 검사: 실패" in r["checks"]
+
+
+def test_script_goes_through_real_worker(tmp_path):
+    src = "Net." + "WebClient; Invoke-" + "Expression $x"
+    r = _one(tmp_path, "a.ps1", src.encode())
+    assert r["verdict"] == "의심"
+    assert set(r["signals"]) == {"스크립트: 다운로드", "스크립트: 코드 실행"}

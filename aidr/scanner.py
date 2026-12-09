@@ -5,11 +5,12 @@ from pathlib import Path
 
 import yara
 
-from aidr import hashes
+from aidr import hashes, isolate, macro_scan, script_scan
 from aidr.filetype import extension_mismatch, identify
 from aidr.grades import ORDER
-from aidr.ml_score import MLError         
-from aidr.verdict import decide
+from aidr.ml_score import MLError
+from aidr.pe_features import FeatureError
+from aidr.verdict import checks, decide
 from aidr.yara_scan import match_file
 
 def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None) -> dict:
@@ -25,6 +26,7 @@ def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None) -> dict:
         "verdict": None,
         "reasons": [],      # 판정 근거 (강한 근거)
         "signals": [],      # 약한 신호 (혼자서는 판정 안 바꿈)
+        "checks": [],       # 무엇을 검사했는지 (정상 판정의 근거)
     }
     try:
         result["size"] = path.stat().st_size
@@ -40,15 +42,20 @@ def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None) -> dict:
     if extension_mismatch(path, result["file_type"]):
         evidence["weak"].append("확장자 위장 의심 (실행 파일인데 문서·이미지 확장자)")
 
-    if result["sha256"] in bad_hashes:
-        evidence["hash_match"] = True  # 확정 근거가 있으면 YARA·ML은 건너뛴다
-    else:
+    evidence["hash_match"] = result["sha256"] in bad_hashes
+    if not evidence["hash_match"]:  # 확정 근거가 있으면 나머지 검사는 건너뛴다
         if rules is not None:
             _collect_yara(evidence, path, rules)
-        if model is not None and result["file_type"] == "pe":
+        if result["file_type"] != "pe":
+            evidence["ml_not_run"] = "안 함 (PE 아님)"
+        elif model is None:
+            evidence["ml_not_run"] = "안 함 (모델 없음)"
+        else:
             _collect_ml(evidence, path, model)
+        _collect_extract(evidence, path, result["file_type"])
 
     result["verdict"], result["reasons"], result["signals"] = decide(evidence)
+    result["checks"] = checks(evidence)
     if evidence.get("ml_skipped"):
         result["notes"] = ["ML 대상 아님 (32비트 아님)"]
     return result
@@ -73,6 +80,30 @@ def _collect_ml(evidence: dict, path: Path, model) -> None:
         return
     evidence["ml_level"] = level
 
+
+EXTRACT_TASKS = {"script": ("script", "스크립트"), "ole": ("macro", "매크로"), "zip": ("macro", "매크로")}
+KNOWN_SIGNALS = script_scan.SIGNALS | macro_scan.SIGNALS
+
+
+def _collect_extract(evidence: dict, path: Path, file_type: str) -> None:
+    """스크립트·매크로를 작업 프로세스에서 검사해 약한 신호로 넣는다. 실패는 extract_error."""
+    if file_type not in EXTRACT_TASKS:
+        return
+    task, label = EXTRACT_TASKS[file_type]
+    try:
+        out = isolate.run_task(task, path)
+    except (isolate.IsolationError, FeatureError) as e:
+        evidence["extract_error"] = str(e)
+        return
+    signals = out.get("signals")
+    if not isinstance(signals, list) or not all(s in KNOWN_SIGNALS for s in signals):
+        evidence["extract_error"] = "검사 결과 형식 오류"   # 작업 프로세스가 보낸 문구는 정해진 것만 받는다
+        return
+    evidence["weak"].extend(signals)
+    evidence["extract"] = label
+    evidence["extract_signals"] = len(signals)
+
+
 def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None) -> dict:
     """폴더 아래 모든 파일을 검사하고 요약과 함께 돌려준다. 바로가기(심볼릭 링크)는 따라가지 않는다."""
     root = Path(root)
@@ -92,4 +123,4 @@ def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None) -> dic
         "total": len(results),
         "summary": summary,
         "results": results,
-    }
+    }

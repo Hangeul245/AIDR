@@ -4,7 +4,7 @@
 - 확정 악성: 악성 해시 일치, YARA high, ML 0.01% 선 초과
 - 중간(의심): ML 0.1% 선 초과 ~ 0.01% 선 이하
 - 약한 신호: YARA low, ML 1% 선 초과 ~ 0.1% 선 이하, 확장자 위장 → 혼자서는 판정 안 바꿈, 겹치면 의심
-- 실패(YARA 오류, 특징 추출·점수 실패): 최소 검토 필요
+- 실패(YARA 오류, 특징 추출·점수 실패, 스크립트·매크로 검사 실패): 최소 검토 필요
 """
 from aidr.grades import ORDER
 
@@ -22,7 +22,8 @@ def decide(evidence):
       yara_error: str
       ml_level: "service" | "suspicious" | "research" | None
       ml_error: str
-      weak: [약한 신호 문장, ...]   (확장자 위장 등 scanner가 모은 것)
+      weak: [약한 신호 문장, ...]   (확장자 위장, 스크립트·매크로 신호 등 scanner가 모은 것)
+      extract_error: str           (스크립트·매크로 검사 실패)
     """
     grade = "정상"
     reasons, signals = [], list(evidence.get("weak", []))
@@ -48,7 +49,8 @@ def decide(evidence):
     elif level == "research":
         signals.append("ML 점수가 1% 선 초과")
 
-    for key, label in (("yara_error", "YARA 검사 실패"), ("ml_error", "ML 판정 실패")):
+    for key, label in (("yara_error", "YARA 검사 실패"), ("ml_error", "ML 판정 실패"),
+                       ("extract_error", "스크립트·매크로 검사 실패")):
         if evidence.get(key):
             grade = raise_to(grade, "검토 필요")
             reasons.append(f"{label}: {evidence[key]}")
@@ -60,10 +62,45 @@ def decide(evidence):
     return grade, reasons, signals
 WEAK_TO_SUSPICIOUS = 2  # 약한 신호가 이 개수 이상 겹치면 의심
 
+ML_LEVEL_TEXT = {None: "1% 선 이하", "research": "1% 선 초과", "suspicious": "0.1% 선 초과", "service": "0.01% 선 초과"}
+
+
+def checks(evidence):
+    """무엇을 검사했고 결과가 어땠는지. 정상 판정일 때 "왜 정상인지"의 근거가 된다.
+
+    등급에는 영향을 주지 않는다 (decide와 따로). 문자열 목록.
+    """
+    out = []
+    if "hash_match" in evidence:
+        out.append("악성 해시 목록: " + ("일치" if evidence["hash_match"] else "불일치"))
+    skipped = "건너뜀 (해시 일치)" if evidence.get("hash_match") else None
+
+    if "yara" in evidence:
+        out.append(f"YARA: 일치 {len(evidence['yara'])}개")
+    elif evidence.get("yara_error"):
+        out.append("YARA: 실패")
+    else:
+        out.append("YARA: " + (skipped or "안 함 (규칙 없음)"))
+
+    if "ml_level" in evidence:
+        out.append("ML: " + ML_LEVEL_TEXT.get(evidence["ml_level"], "알 수 없음"))
+    elif evidence.get("ml_error"):
+        out.append("ML: 실패")
+    elif evidence.get("ml_skipped"):
+        out.append("ML: 대상 아님 (32비트 아님)")
+    else:
+        out.append("ML: " + (skipped or evidence.get("ml_not_run", "안 함")))
+
+    if "extract" in evidence:
+        out.append(f"{evidence['extract']} 검사: 신호 {evidence.get('extract_signals', 0)}개")
+    elif evidence.get("extract_error"):
+        out.append("스크립트·매크로 검사: 실패")
+    return out
+
 
 def ml_level(score, levels):
     """점수가 넘은 가장 높은 단계 이름. 아무 선도 못 넘으면 None. 판정 규칙은 초과(>)."""
     for name in ML_LEVELS:
         if score > levels[name]["threshold"]:
             return name
-    return None
+    return None

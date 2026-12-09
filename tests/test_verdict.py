@@ -1,4 +1,4 @@
-from aidr.verdict import decide, ml_level
+from aidr.verdict import checks, decide, ml_level
 
 LEVELS = {"service": {"threshold": 0.9}, "suspicious": {"threshold": 0.7}, "research": {"threshold": 0.5}}
 
@@ -47,3 +47,40 @@ def test_failure_does_not_lower_malicious():
 def test_reasons_have_no_numbers_of_threshold():
     _, reasons, signals = decide({"ml_level": "service"})
     assert all("0.9" not in t for t in reasons + signals)
+
+def test_extract_error_is_review():
+    grade, reasons, _ = decide({"extract_error": "x"})
+    assert grade == "검토 필요"
+    assert reasons == ["스크립트·매크로 검사 실패: x"]
+
+
+def test_two_extract_signals_are_suspicious():
+    grade, _, signals = decide({"weak": ["스크립트: 다운로드", "스크립트: 코드 실행"]})
+    assert grade == "의심"
+    assert len(signals) == 2
+
+
+def test_checks_for_normal_pe():
+    ev = {"hash_match": False, "yara": [], "ml_level": None}
+    assert checks(ev) == ["악성 해시 목록: 불일치", "YARA: 일치 0개", "ML: 1% 선 이하"]
+
+
+def test_checks_for_normal_script():
+    ev = {"hash_match": False, "yara": [], "ml_not_run": "안 함 (PE 아님)", "extract": "스크립트", "extract_signals": 1}
+    assert checks(ev) == ["악성 해시 목록: 불일치", "YARA: 일치 0개", "ML: 안 함 (PE 아님)", "스크립트 검사: 신호 1개"]
+
+
+def test_checks_after_hash_match():
+    assert checks({"hash_match": True}) == ["악성 해시 목록: 일치", "YARA: 건너뜀 (해시 일치)", "ML: 건너뜀 (해시 일치)"]
+
+
+def test_checks_show_failures():
+    ev = {"hash_match": False, "yara_error": "x", "ml_error": "y", "extract_error": "z"}
+    assert checks(ev) == ["악성 해시 목록: 불일치", "YARA: 실패", "ML: 실패", "스크립트·매크로 검사: 실패"]
+
+
+def test_checks_do_not_change_grade():
+    ev = {"hash_match": False, "yara": [], "ml_level": None}
+    before = decide(dict(ev))
+    checks(ev)
+    assert decide(ev) == before

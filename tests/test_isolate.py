@@ -117,3 +117,18 @@ def test_extract_pe_raw_maps_failures(tmp_path, monkeypatch):
     with pytest.raises(pe_features.FeatureError) as e:
         isolate.extract_pe_raw(f)
     assert "<script>" not in str(e.value)
+
+
+def test_run_task_script(tmp_path):
+    p = tmp_path / "a.ps1"
+    p.write_text("Write-Output hi", encoding="utf-8")
+    assert isolate.run_task("script", p) == {"signals": [], "decoded": 0}
+
+
+def test_run_task_bad_result_is_isolation_error(tmp_path, monkeypatch):
+    p = tmp_path / "a.ps1"
+    p.write_bytes(b"x")
+    monkeypatch.setattr(isolate, "run_isolated", lambda task, data, timeout: {"ok": False, "error": "<공격자>"})
+    with pytest.raises(IsolationError) as e:
+        isolate.run_task("script", p)
+    assert "공격자" not in str(e.value)

@@ -10,11 +10,14 @@ import json
 import os
 import sys
 
-from aidr import pe_features
+from aidr import macro_scan, pe_features, script_scan
 
 TASKS = {
     "pe_raw": pe_features.extract_bytes,
+    "script": script_scan.scan_script,
+    "macro": macro_scan.scan_macro,
 }
+EXPECTED_ERRORS = (pe_features.FeatureError, macro_scan.MacroError)   # 예상한 실패는 ok: false로 답하고 계속
 
 
 def serve(inp, out):
@@ -35,7 +38,7 @@ def serve(inp, out):
             return 2
         try:
             reply = {"ok": True, "result": TASKS[task](data)}
-        except pe_features.FeatureError as e:
+        except EXPECTED_ERRORS as e:
             reply = {"ok": False, "error": str(e)}
         out.write(json.dumps(reply).encode("ascii") + b"\n")
         out.flush()
