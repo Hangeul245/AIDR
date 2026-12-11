@@ -192,3 +192,22 @@ def test_launch_failure_is_isolation_error(monkeypatch):
     monkeypatch.setattr(sandbox, "spawn", boom)
     with pytest.raises(IsolationError, match="띄우지 못함"):
         isolate.Worker().request("script", b"x")
+
+
+def test_timeout_grows_with_size():
+    assert isolate.timeout_for(0) == isolate.BASE_TIMEOUT
+    assert isolate.timeout_for(20 * 1024 * 1024) == 35
+    assert isolate.timeout_for(64 * 1024 * 1024) == 79
+
+
+def test_request_uses_size_based_timeout(worker, monkeypatch):
+    seen = []
+    real_join = isolate.threading.Thread.join
+
+    def spy(self, timeout=None):
+        seen.append(timeout)
+        return real_join(self, timeout)
+
+    monkeypatch.setattr(isolate.threading.Thread, "join", spy)
+    worker.request("echo", b"x" * (2 * 1024 * 1024))
+    assert seen[0] == isolate.timeout_for(2 * 1024 * 1024)

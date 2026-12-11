@@ -20,7 +20,7 @@ from pathlib import Path
 NAME = "aidr.parser"
 EMBED_PYTHON = Path(os.environ.get("AIDR_EMBED_PYTHON", r"C:\airm\lab\appcontainer\py313\python.exe"))
 REPO = Path(__file__).resolve().parent.parent
-MEMORY_LIMIT_MB = 1024   # 임시값. 64MB 파일 파싱 때 실제 사용량을 재고 다시 정한다
+MEMORY_LIMIT_MB = 2048   # 12/10 실측: 20MB 이하 파일들에서 최대 851MB. 64MB 파일 여유를 두고 2배 넘게
 
 _api = None   # Windows API 묶음. 처음 쓸 때 만든다 (다른 OS에서도 import는 되게)
 

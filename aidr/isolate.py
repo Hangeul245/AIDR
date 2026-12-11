@@ -18,13 +18,20 @@ import threading
 
 from aidr import pe_features, sandbox
 
-DEFAULT_TIMEOUT = 30  # 초. 실제 파일 크기를 보고 다시 정한다
+# 시간 상한 = 기본 15초 + 1MB당 1초 (12/10 컨테이너 실측: 18.4MB 9.39초, 1MB당 약 0.5초의 2배 여유)
+BASE_TIMEOUT = 15
+TIMEOUT_PER_MB = 1.0
 WORKER_CMD = [sys.executable, "-m", "aidr.isolate_worker"]
 MODES = ("auto", "required", "off")
 
 
 class IsolationError(Exception):
     pass
+
+
+def timeout_for(size):
+    """바이트 수에 맞춘 시간 상한(초). 64MB면 79초."""
+    return BASE_TIMEOUT + TIMEOUT_PER_MB * size / (1024 * 1024)
 
 
 def sandbox_mode():
@@ -79,8 +86,10 @@ class Worker:
                 self.proc.wait()
             self.proc = None
 
-    def request(self, task, data, timeout=DEFAULT_TIMEOUT):
-        """요청 하나를 보내고 결과 dict를 돌려준다."""
+    def request(self, task, data, timeout=None):
+        """요청 하나를 보내고 결과 dict를 돌려준다. timeout이 없으면 크기에 맞춰 정한다."""
+        if timeout is None:
+            timeout = timeout_for(len(data))
         if self.proc is None or self.proc.poll() is not None:
             self._start()
         proc = self.proc
@@ -100,7 +109,7 @@ class Worker:
         t.join(timeout)
         if t.is_alive():
             self.kill()
-            raise IsolationError(f"시간 초과 ({timeout}초)")
+            raise IsolationError(f"시간 초과 ({timeout:.0f}초)")
         line = box[0]
         if not line:
             try:
@@ -124,12 +133,12 @@ _worker = Worker()
 atexit.register(_worker.close)
 
 
-def run_isolated(task, data, timeout=DEFAULT_TIMEOUT):
+def run_isolated(task, data, timeout=None):
     """task를 상주 작업 프로세스에서 실행하고 결과 dict를 돌려준다."""
     return _worker.request(task, data, timeout)
 
 
-def extract_pe_raw(path, timeout=DEFAULT_TIMEOUT):
+def extract_pe_raw(path, timeout=None):
     """경로 → PE raw 특징. 읽기는 여기서, 파싱은 작업 프로세스에서. 실패는 전부 FeatureError."""
     bytez = pe_features.read_checked(path)
     try:
@@ -141,7 +150,7 @@ def extract_pe_raw(path, timeout=DEFAULT_TIMEOUT):
     return out["result"]
 
 
-def run_task(task, path, timeout=DEFAULT_TIMEOUT):
+def run_task(task, path, timeout=None):
     """경로 → 작업 결과 dict (스크립트·매크로 검사용). 읽기는 여기서, 검사는 작업 프로세스에서.
 
     실패는 IsolationError 또는 FeatureError(읽기 실패). 작업 프로세스가 보낸 오류 문자열은 옮기지 않는다.
