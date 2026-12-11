@@ -1,0 +1,145 @@
+"""감독자: 에이전트를 정해진 순서로만 돌리고, LLM이 고장 나도 판정이 정상으로 빠지지 않게 한다 (5주차).
+
+- 상태 기계: 준비 → 사전 계산 → 계획 → 종합 → 끝. LLM이 다음 단계를 정하지 못한다. LLM 단계는 계획·종합 2개뿐
+- 오류 분류 + 복구 사다리: 시간 초과·형식 오류는 한 번만 다시, 연결 실패는 바로 포기
+- 회로 차단기: 연결 실패·시간 초과가 연속으로 쌓이면 LLM을 건너뛴다 (기능 축소)
+- 어떤 길로 실패하든(차단, 회로 열림, 재시도 소진, 버그) 최종 등급은 grades.combine(fast, None) → 최소 검토 필요
+  (11/18 실습 버그: 회로가 열렸을 때 Fast path 정상을 그대로 돌려줘서 "LLM 먼저 죽이고 악성 넣기"가 통했음)
+- LLM은 harness.Harness를 거쳐서만 부른다
+"""
+import time
+
+from aidr.grades import combine
+from aidr.harness import AgentBlocked, Harness
+
+STATES = ("준비", "사전 계산", "계획", "종합", "끝")
+DEGRADED = "기능 축소"
+BREAKER_ERRORS = ("timeout", "connect")   # LLM이 고장 났다는 신호 (형식 오류는 답이 이상한 것뿐)
+
+
+class FormatError(Exception):
+    """LLM 답이 정해진 모양이 아님 (JSON 강제는 다음 단계에서 이 예외를 쓴다)."""
+
+
+class StepFailed(Exception):
+    def __init__(self, kind):
+        super().__init__(kind)
+        self.kind = kind
+
+
+def classify(exc):
+    """예외 → 오류 종류. 모르는 예외는 other (다시 시도하지 않는다)."""
+    if isinstance(exc, FormatError):
+        return "format"
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, ConnectionError):
+        return "connect"
+    return "other"
+
+
+class CircuitBreaker:
+    """두꺼비집. 닫힘(정상) → 연속 실패 fail_limit번 → 열림(건너뜀) → cooldown초 뒤 반쯤 열림(한 번만 시험)."""
+
+    def __init__(self, fail_limit=3, cooldown=60, clock=time.monotonic):
+        self.state = "닫힘"
+        self.fails = 0
+        self.fail_limit = fail_limit
+        self.cooldown = cooldown
+        self.clock = clock
+        self.opened_at = 0.0
+
+    def allow(self):
+        if self.state == "열림":
+            if self.clock() - self.opened_at >= self.cooldown:
+                self.state = "반쯤 열림"
+                return True
+            return False
+        return True
+
+    def success(self):
+        self.state = "닫힘"
+        self.fails = 0
+
+    def failure(self):
+        self.fails += 1
+        if self.state == "반쯤 열림" or self.fails >= self.fail_limit:
+            self.state = "열림"
+            self.opened_at = self.clock()
+
+
+class Supervisor:
+    """파일 하나마다 run()을 부른다. 회로 차단기는 파일 사이에 공유된다."""
+
+    def __init__(self, llm, breaker=None, hooks=None, retries=1):
+        self.llm = llm                       # messages -> 문자열 (실제로는 Ollama, 테스트에서는 가짜)
+        self.breaker = breaker or CircuitBreaker()
+        self.hooks = hooks or []             # [(시점, 함수)] → 파일마다 새 Harness에 붙인다
+        self.retries = retries
+
+    def _transport(self, calls, errors):
+        """실제 LLM 호출 + 회로 차단기 + 시간 초과 재시도. 끝내 실패하면 예외 → harness가 차단한다."""
+
+        def llm(messages):
+            for attempt in range(self.retries + 1):
+                if not self.breaker.allow():
+                    errors.append("circuit_open")
+                    raise ConnectionError("회로 열림")
+                calls.append(1)
+                try:
+                    out = self.llm(messages)
+                except Exception as e:
+                    kind = classify(e)
+                    errors.append(kind)
+                    if kind in BREAKER_ERRORS:
+                        self.breaker.failure()
+                    if kind != "timeout" or attempt == self.retries:
+                        raise
+                    continue
+                self.breaker.success()
+                return out
+            raise ConnectionError("재시도 소진")   # 여기까지 오지 않지만, 혹시 와도 실패로
+
+        return llm
+
+    def _step(self, harness, messages, parse, errors):
+        """LLM 단계 하나. 답의 형식이 틀리면 한 번만 다시 묻는다."""
+        for attempt in range(self.retries + 1):
+            ask = messages if attempt == 0 else [{"role": "user", "content": "정해진 형식으로만 다시 답하라"}]
+            answer = harness.call_llm(ask)
+            try:
+                return parse(answer)
+            except FormatError:
+                errors.append("format")
+        raise StepFailed("format")
+
+    def run(self, fast_grade, context, parse_plan=str, parse_grade=str):
+        """반환: {"grade", "states", "reason", "llm_calls"}. reason이 None이면 AI 판정까지 끝난 것."""
+        states, calls, errors = ["준비"], [], []
+        harness = Harness(self._transport(calls, errors))
+        for event, fn in self.hooks:
+            harness.on(event, fn)
+
+        def fail(reason):
+            states.append(DEGRADED)
+            return {"grade": combine(fast_grade, None), "states": states, "reason": reason, "llm_calls": len(calls)}
+
+        if not self.breaker.allow():
+            return fail("기능 축소 (회로 열림, LLM 건너뜀)")
+        try:
+            states.append("사전 계산")
+            facts = dict(context)                     # LLM 없이 미리 정리한 근거 (파일 원문 아님)
+            states.append("계획")
+            plan = self._step(harness, [{"role": "user", "content": f"계획: {facts}"}], parse_plan, errors)
+            states.append("종합")
+            ai_grade = self._step(harness, [{"role": "user", "content": f"종합: {plan}"}], parse_grade, errors)
+            harness.finish(ai_grade)
+        except StepFailed as e:
+            return fail(f"LLM 단계 실패: {e.kind}")
+        except AgentBlocked as e:
+            kind = errors[-1] if errors and str(e) == "LLM 실패" else None
+            return fail(f"LLM 실패: {kind}" if kind else str(e))
+        except Exception:
+            return fail("감독자 실패")
+        states.append("끝")
+        return {"grade": combine(fast_grade, ai_grade), "states": states, "reason": None, "llm_calls": len(calls)}
