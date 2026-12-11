@@ -3,35 +3,63 @@
 - 작업 프로세스는 한 번 띄워 두고 재사용한다 (12/6 측정: 파일마다 새로 띄우면 2초대)
 - 시간 초과, 크래시, 이상한 출력 → IsolationError (그 파일만 검토 필요), 작업 프로세스는 죽이고 다음 요청 때 새로 띄움
 - 경계를 넘는 건 요청 머리 + 바이트, 응답 JSON 한 줄뿐이다
-- 파일 읽기는 본 프로세스, 파싱은 작업 프로세스 (나중에 AppContainer 안에서는 사용자 파일을 못 읽으므로)
+- 파일 읽기는 본 프로세스, 파싱은 작업 프로세스 (AppContainer 안에서는 사용자 파일을 못 읽으므로)
+- Windows에서 준비돼 있으면 AppContainer + Job Object 안에서 띄운다 (aidr.sandbox, ADR 0005)
+  AIDR_SANDBOX=auto(기본): 준비돼 있으면 컨테이너, 아니면 일반 프로세스
+               required: 컨테이너가 아니면 작업 프로세스를 띄우지 않는다 (모든 파일 검토 필요)
+               off: 일반 프로세스
 """
 import atexit
 import json
+import os
 import subprocess
 import sys
 import threading
 
-from aidr import pe_features
+from aidr import pe_features, sandbox
 
 DEFAULT_TIMEOUT = 30  # 초. 실제 파일 크기를 보고 다시 정한다
 WORKER_CMD = [sys.executable, "-m", "aidr.isolate_worker"]
+MODES = ("auto", "required", "off")
 
 
 class IsolationError(Exception):
     pass
 
 
+def sandbox_mode():
+    """AIDR_SANDBOX 값. 모르는 값이면 가장 엄격한 required로 본다."""
+    mode = os.environ.get("AIDR_SANDBOX", "auto").strip().lower()
+    return mode if mode in MODES else "required"
+
+
+def _launch_default():
+    """기본 작업 프로세스를 띄운다. 컨테이너를 쓸 수 있으면 컨테이너 안에서."""
+    mode = sandbox_mode()
+    if mode != "off" and sandbox.ready():
+        return sandbox.spawn(sandbox.worker_argv())
+    if mode == "required":
+        raise IsolationError("AppContainer 실행기를 쓸 수 없음")
+    return subprocess.Popen(WORKER_CMD, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
 class Worker:
     """상주 작업 프로세스 하나. 실패하면 죽이고, 다음 요청 때 새로 띄운다."""
 
     def __init__(self, cmd=None):
-        self.cmd = cmd          # None이면 WORKER_CMD
+        self.cmd = cmd          # None이면 기본 작업 프로세스 (컨테이너 또는 WORKER_CMD)
         self.proc = None
         self.started = 0        # 몇 번 띄웠는지 (테스트·측정용)
 
     def _start(self):
-        self.proc = subprocess.Popen(self.cmd or WORKER_CMD, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            if self.cmd is not None:
+                self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE,
+                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            else:
+                self.proc = _launch_default()
+        except OSError:
+            raise IsolationError("작업 프로세스를 띄우지 못함") from None
         self.started += 1
 
     def kill(self):

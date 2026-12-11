@@ -132,3 +132,63 @@ def test_run_task_bad_result_is_isolation_error(tmp_path, monkeypatch):
     with pytest.raises(IsolationError) as e:
         isolate.run_task("script", p)
     assert "공격자" not in str(e.value)
+
+
+def test_unknown_sandbox_mode_is_required(monkeypatch):
+    monkeypatch.setenv("AIDR_SANDBOX", "아무거나")
+    assert isolate.sandbox_mode() == "required"
+
+
+def test_required_without_sandbox_never_starts_plain_process(monkeypatch):
+    from aidr import sandbox
+    monkeypatch.setenv("AIDR_SANDBOX", "required")
+    monkeypatch.setattr(sandbox, "ready", lambda: False)
+    w = isolate.Worker()
+    with pytest.raises(IsolationError, match="AppContainer"):
+        w.request("script", b"x")
+    assert w.proc is None
+
+
+def test_off_uses_plain_process(monkeypatch):
+    from aidr import sandbox
+    monkeypatch.setenv("AIDR_SANDBOX", "off")
+    monkeypatch.setattr(sandbox, "ready", lambda: True)
+    monkeypatch.setattr(sandbox, "spawn", lambda argv: pytest.fail("off인데 컨테이너를 씀"))
+    w = isolate.Worker()
+    try:
+        assert w.request("script", b"Write-Output hi")["ok"] is True
+    finally:
+        w.close()
+
+
+def test_auto_uses_sandbox_when_ready(monkeypatch):
+    import subprocess
+    from aidr import sandbox
+    used = []
+
+    def fake_spawn(argv):
+        used.append(argv)
+        return subprocess.Popen(isolate.WORKER_CMD, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    monkeypatch.setenv("AIDR_SANDBOX", "auto")
+    monkeypatch.setattr(sandbox, "ready", lambda: True)
+    monkeypatch.setattr(sandbox, "spawn", fake_spawn)
+    w = isolate.Worker()
+    try:
+        assert w.request("script", b"Write-Output hi")["ok"] is True
+    finally:
+        w.close()
+    assert len(used) == 1
+
+
+def test_launch_failure_is_isolation_error(monkeypatch):
+    from aidr import sandbox
+
+    def boom(argv):
+        raise OSError("CreateProcess 실패")
+
+    monkeypatch.setenv("AIDR_SANDBOX", "auto")
+    monkeypatch.setattr(sandbox, "ready", lambda: True)
+    monkeypatch.setattr(sandbox, "spawn", boom)
+    with pytest.raises(IsolationError, match="띄우지 못함"):
+        isolate.Worker().request("script", b"x")
