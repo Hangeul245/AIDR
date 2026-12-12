@@ -7,6 +7,8 @@
   → 어기면 FormatError, 감독자가 한 번 다시 묻고 그래도 틀리면 최소 검토 필요
 - Ollama는 이 PC(localhost)만. 시간 초과 → TimeoutError, 연결 실패 → ConnectionError (감독자 오류 분류 그대로)
 - 오류 메시지에 LLM 답이나 파일 내용을 옮기지 않는다
+- 예열(12/12 실측): 모델이 메모리에 없으면 첫 호출이 60초를 넘겨 첫 파일이 검토 필요로 떨어졌다(120.1초 → 올라간 뒤 5.1초).
+  검사 전에 warm_up으로 한 번 올려 두고, 실패하면 회로를 바로 열어 파일마다 기다리지 않는다
 """
 import json
 import os
@@ -24,6 +26,8 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 DEFAULT_URL = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "qwen3.5:4b"
 MAX_CONTENT = 4000          # 격리 LLM에 넘기는 글자 수 상한
+WARM_TIMEOUT = 180          # 모델을 처음 올릴 때만 길게
+KEEP_ALIVE = "30m"          # 검사 도중 모델이 내려가지 않게
 
 Grade = Literal["정상", "검토 필요", "의심", "악성"]
 Reason = Literal["hash", "yara", "ml", "script", "macro",
@@ -97,14 +101,12 @@ class OllamaLLM:
         self.schema = schema.model_json_schema()
         self.timeout = timeout
 
-    def __call__(self, messages):
-        body = json.dumps({"model": self.model, "messages": messages, "stream": False, "think": False,
-                           "format": self.schema, "options": {"temperature": 0}}).encode()
-        req = urllib.request.Request(self.url.rstrip("/") + "/api/chat", data=body,
+    def _post(self, body, timeout):
+        req = urllib.request.Request(self.url.rstrip("/") + "/api/chat", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                data = json.loads(r.read())
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
         except (socket.timeout, TimeoutError):
             raise TimeoutError("LLM 시간 초과") from None
         except urllib.error.URLError as e:
@@ -115,11 +117,34 @@ class OllamaLLM:
             raise ConnectionError("LLM 연결 실패") from None
         except ValueError:
             raise FormatError("형식 오류") from None
+
+    def warm(self, timeout=WARM_TIMEOUT):
+        """빈 대화로 모델만 메모리에 올린다."""
+        self._post({"model": self.model, "messages": [], "keep_alive": KEEP_ALIVE}, timeout)
+
+    def __call__(self, messages):
+        data = self._post({"model": self.model, "messages": messages, "stream": False, "think": False,
+                           "format": self.schema, "options": {"temperature": 0}, "keep_alive": KEEP_ALIVE},
+                          self.timeout)
         msg = data.get("message") if isinstance(data, dict) else None
         out = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(out, str):
             raise FormatError("형식 오류")
         return out
+
+
+def warm_up(supervisor, timeout=WARM_TIMEOUT):
+    """검사 시작 전에 한 번. True = 준비됨. 실패하면 회로를 열어 두고 False (그 검사는 기능 축소)."""
+    llms = {id(l): l for l in (supervisor.llm, supervisor.final_llm)}.values()
+    try:
+        for llm in llms:
+            warm = getattr(llm, "warm", None)
+            if warm:
+                warm(timeout)
+    except Exception:
+        supervisor.breaker.trip()
+        return False
+    return True
 
 
 def make_supervisor(plan_llm=None, final_llm=None, **kw):

@@ -58,6 +58,12 @@ class CircuitBreaker:
             return False
         return True
 
+    def trip(self):
+        """바로 열림으로. 예열 실패처럼 LLM이 없다는 게 확실할 때 쓴다."""
+        self.state = "열림"
+        self.fails = self.fail_limit
+        self.opened_at = self.clock()
+
     def success(self):
         self.state = "닫힘"
         self.fails = 0

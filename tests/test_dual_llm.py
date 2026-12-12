@@ -101,3 +101,41 @@ def test_ollama_down_is_connect_error():
     llm = OllamaLLM(Verdict, url="http://127.0.0.1:9", timeout=10)
     with pytest.raises(ConnectionError):
         llm([{"role": "user", "content": "x"}])
+
+
+class Warmable(Recorder):
+    def __init__(self, *answers, fail=None):
+        super().__init__(*answers)
+        self.fail = fail
+        self.warmed = 0
+
+    def warm(self, timeout):
+        self.warmed += 1
+        if self.fail:
+            raise self.fail
+
+
+def test_warm_up_then_normal_judgement():
+    from aidr.dual_llm import warm_up
+    plan, final = Warmable(BAD), Warmable(verdict("의심", "downloads_and_runs"))
+    sup = make_supervisor(plan, final)
+    assert warm_up(sup) is True
+    assert (plan.warmed, final.warmed) == (1, 1)
+    assert judge(sup, "정상", {"script"}, INJECT)["grade"] == "의심"
+
+
+def test_warm_up_failure_skips_llm_and_is_review():
+    from aidr.dual_llm import warm_up
+    plan = Warmable(CLEAN, fail=TimeoutError())
+    sup = make_supervisor(plan, Recorder(verdict("정상")))
+    assert warm_up(sup) is False
+    assert sup.breaker.state == "열림"
+    out = judge(sup, "정상", {"script"}, INJECT)
+    assert out["grade"] == "검토 필요"
+    assert out["reason"].startswith("기능 축소")
+    assert plan.seen == []
+
+
+def test_warm_closed_port_is_connect_error():
+    with pytest.raises(ConnectionError):
+        OllamaLLM(Facts, url="http://127.0.0.1:9").warm(timeout=10)
