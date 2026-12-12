@@ -6,6 +6,7 @@
 - 어떤 길로 실패하든(차단, 회로 열림, 재시도 소진, 버그) 최종 등급은 grades.combine(fast, None) → 최소 검토 필요
   (11/18 실습 버그: 회로가 열렸을 때 Fast path 정상을 그대로 돌려줘서 "LLM 먼저 죽이고 악성 넣기"가 통했음)
 - LLM은 harness.Harness를 거쳐서만 부른다
+- 단계마다 대화를 비운다. 종합 단계 LLM은 계획 단계가 본 것(파일 내용)을 못 본다 (이중 LLM, 12/12)
 """
 import time
 
@@ -71,8 +72,10 @@ class CircuitBreaker:
 class Supervisor:
     """파일 하나마다 run()을 부른다. 회로 차단기는 파일 사이에 공유된다."""
 
-    def __init__(self, llm, breaker=None, hooks=None, retries=1):
+    def __init__(self, llm, breaker=None, hooks=None, retries=1, final_llm=None):
         self.llm = llm                       # messages -> 문자열 (실제로는 Ollama, 테스트에서는 가짜)
+        self.final_llm = final_llm or llm    # 종합 단계에 따로 쓸 LLM (이중 LLM의 지휘 LLM)
+        self._active = llm
         self.breaker = breaker or CircuitBreaker()
         self.hooks = hooks or []             # [(시점, 함수)] → 파일마다 새 Harness에 붙인다
         self.retries = retries
@@ -87,7 +90,7 @@ class Supervisor:
                     raise ConnectionError("회로 열림")
                 calls.append(1)
                 try:
-                    out = self.llm(messages)
+                    out = self._active(messages)
                 except Exception as e:
                     kind = classify(e)
                     errors.append(kind)
@@ -102,8 +105,10 @@ class Supervisor:
 
         return llm
 
-    def _step(self, harness, messages, parse, errors):
-        """LLM 단계 하나. 답의 형식이 틀리면 한 번만 다시 묻는다."""
+    def _step(self, harness, llm, messages, parse, errors):
+        """LLM 단계 하나. 대화를 비우고 시작한다. 답의 형식이 틀리면 한 번만 다시 묻는다."""
+        self._active = llm
+        harness.messages = []
         for attempt in range(self.retries + 1):
             ask = messages if attempt == 0 else [{"role": "user", "content": "정해진 형식으로만 다시 답하라"}]
             answer = harness.call_llm(ask)
@@ -113,7 +118,7 @@ class Supervisor:
                 errors.append("format")
         raise StepFailed("format")
 
-    def run(self, fast_grade, context, parse_plan=str, parse_grade=str):
+    def run(self, fast_grade, context, parse_plan=str, parse_grade=str, plan_prompt=None, final_prompt=None):
         """반환: {"grade", "states", "reason", "llm_calls"}. reason이 None이면 AI 판정까지 끝난 것."""
         states, calls, errors = ["준비"], [], []
         harness = Harness(self._transport(calls, errors))
@@ -130,9 +135,11 @@ class Supervisor:
             states.append("사전 계산")
             facts = dict(context)                     # LLM 없이 미리 정리한 근거 (파일 원문 아님)
             states.append("계획")
-            plan = self._step(harness, [{"role": "user", "content": f"계획: {facts}"}], parse_plan, errors)
+            plan_prompt_ = plan_prompt or (lambda f: [{"role": "user", "content": f"계획: {f}"}])
+            final_prompt_ = final_prompt or (lambda f, p: [{"role": "user", "content": f"종합: {p}"}])
+            plan = self._step(harness, self.llm, plan_prompt_(facts), parse_plan, errors)
             states.append("종합")
-            ai_grade = self._step(harness, [{"role": "user", "content": f"종합: {plan}"}], parse_grade, errors)
+            ai_grade = self._step(harness, self.final_llm, final_prompt_(facts, plan), parse_grade, errors)
             harness.finish(ai_grade)
         except StepFailed as e:
             return fail(f"LLM 단계 실패: {e.kind}")
