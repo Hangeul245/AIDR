@@ -38,7 +38,7 @@ def run(sup, fast="정상"):
 
 def test_normal_run_follows_states_and_two_calls():
     out = run(Supervisor(ScriptLLM("계획", "의심")))
-    assert out == {"grade": "의심", "states": list(STATES), "reason": None, "llm_calls": 2}
+    assert out == {"grade": "의심", "states": list(STATES), "reason": None, "llm_calls": 2, "ai_grade": "의심"}
 
 
 def test_ai_cannot_lower_grade():
@@ -142,3 +142,56 @@ def test_parser_bug_is_review():
                                       (ConnectionRefusedError(), "connect"), (ValueError(), "other")])
 def test_classify(exc, kind):
     assert classify(exc) == kind
+
+
+def test_scan_budget_runs_out_then_degraded():
+    from aidr.supervisor import CallBudget
+    llm = ScriptLLM("계획", "의심", "계획", "의심")
+    sup = Supervisor(llm, budget=CallBudget(limit=2))
+    assert run(sup)["grade"] == "의심"
+    out = run(sup)
+    assert out["grade"] == "검토 필요"
+    assert out["reason"] == "기능 축소 (호출 예산 소진)"
+    assert llm.calls == 2
+
+
+def test_budget_runs_out_mid_file_is_review():
+    from aidr.supervisor import CallBudget
+    out = run(Supervisor(ScriptLLM("계획", "의심"), budget=CallBudget(limit=1)))
+    assert out["grade"] == "검토 필요"
+    assert out["reason"] == "LLM 실패: budget"
+
+
+def test_per_file_cap():
+    out = run(Supervisor(ScriptLLM(TimeoutError(), "계획", "의심"), per_file=2))
+    assert out["grade"] == "검토 필요"
+    assert out["reason"] == "LLM 실패: budget"
+
+
+def test_budget_does_not_trip_breaker():
+    from aidr.supervisor import CallBudget
+    sup = Supervisor(ScriptLLM("계획", "의심"), budget=CallBudget(limit=1), breaker=CircuitBreaker(fail_limit=1))
+    run(sup)
+    assert sup.breaker.state == "닫힘"
+
+
+def test_same_request_twice_is_loop():
+    same = lambda *_: [{"role": "user", "content": "같은 요청"}]
+    sup = Supervisor(ScriptLLM("계획", "의심"), retries=0)
+    out = sup.run("정상", {}, parse_grade=grade_only, plan_prompt=same, final_prompt=same)
+    assert out["grade"] == "검토 필요"
+    assert out["reason"] == "LLM 실패: loop"
+
+
+def test_timeout_retry_uses_shrunk_input():
+    seen = []
+
+    class Rec(ScriptLLM):
+        def __call__(self, messages):
+            seen.append(messages[-1]["content"])
+            return super().__call__(messages)
+
+    half = lambda ms: [{**m, "content": m["content"][: len(m["content"]) // 2]} for m in ms]
+    sup = Supervisor(Rec(TimeoutError(), "계획", "의심"), shrink=half)
+    assert run(sup)["grade"] == "의심"
+    assert len(seen[1]) == len(seen[0]) // 2

@@ -7,7 +7,12 @@
   (11/18 실습 버그: 회로가 열렸을 때 Fast path 정상을 그대로 돌려줘서 "LLM 먼저 죽이고 악성 넣기"가 통했음)
 - LLM은 harness.Harness를 거쳐서만 부른다
 - 단계마다 대화를 비운다. 종합 단계 LLM은 계획 단계가 본 것(파일 내용)을 못 본다 (이중 LLM, 12/12)
+- 호출 예산(12/13): 검사 전체 상한(CallBudget, 파일 사이 공유) + 파일당 상한(per_file). 넘으면 기능 축소
+- 루프 감지(12/13): 한 파일에서 똑같은 요청이 retries+1번을 넘게 나가면 멈춤
+- 시간 초과 재시도 때 shrink가 있으면 입력을 줄여서 다시 보낸다 (11/18 노트의 사다리)
 """
+import hashlib
+import json
 import time
 
 from aidr.grades import combine
@@ -20,6 +25,32 @@ BREAKER_ERRORS = ("timeout", "connect")   # LLM이 고장 났다는 신호 (형�
 
 class FormatError(Exception):
     """LLM 답이 정해진 모양이 아님 (JSON 강제는 다음 단계에서 이 예외를 쓴다)."""
+
+
+class BudgetExceeded(Exception):
+    pass
+
+
+class LoopDetected(Exception):
+    pass
+
+
+class CallBudget:
+    """검사 하나 동안 LLM 호출 상한. 파일 사이에 공유한다."""
+
+    def __init__(self, limit=200):
+        self.limit = limit
+        self.used = 0
+
+    @property
+    def remaining(self):
+        return self.limit - self.used
+
+    def take(self):
+        if self.used >= self.limit:
+            return False
+        self.used += 1
+        return True
 
 
 class StepFailed(Exception):
@@ -78,22 +109,38 @@ class CircuitBreaker:
 class Supervisor:
     """파일 하나마다 run()을 부른다. 회로 차단기는 파일 사이에 공유된다."""
 
-    def __init__(self, llm, breaker=None, hooks=None, retries=1, final_llm=None):
+    def __init__(self, llm, breaker=None, hooks=None, retries=1, final_llm=None,
+                 budget=None, per_file=6, shrink=None):
         self.llm = llm                       # messages -> 문자열 (실제로는 Ollama, 테스트에서는 가짜)
         self.final_llm = final_llm or llm    # 종합 단계에 따로 쓸 LLM (이중 LLM의 지휘 LLM)
         self._active = llm
+        self.budget = budget                 # CallBudget 또는 None(검사 전체 상한 없음)
+        self.per_file = per_file             # 파일 하나에 LLM 호출 상한 (2단계 × 재시도 포함)
+        self.shrink = shrink                 # messages -> 줄인 messages (시간 초과 재시도용)
         self.breaker = breaker or CircuitBreaker()
         self.hooks = hooks or []             # [(시점, 함수)] → 파일마다 새 Harness에 붙인다
         self.retries = retries
 
     def _transport(self, calls, errors):
-        """실제 LLM 호출 + 회로 차단기 + 시간 초과 재시도. 끝내 실패하면 예외 → harness가 차단한다."""
+        """실제 LLM 호출 + 예산 + 루프 감지 + 회로 차단기 + 시간 초과 재시도. 끝내 실패하면 예외 → harness가 차단한다."""
+        seen = {}
+
+        def guard(messages):
+            if len(calls) >= self.per_file or (self.budget and not self.budget.take()):
+                errors.append("budget")
+                raise BudgetExceeded("호출 예산 초과")
+            key = hashlib.sha256(json.dumps(messages, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] > self.retries + 1:
+                errors.append("loop")
+                raise LoopDetected("같은 요청 반복")
 
         def llm(messages):
             for attempt in range(self.retries + 1):
                 if not self.breaker.allow():
                     errors.append("circuit_open")
                     raise ConnectionError("회로 열림")
+                guard(messages)
                 calls.append(1)
                 try:
                     out = self._active(messages)
@@ -104,6 +151,8 @@ class Supervisor:
                         self.breaker.failure()
                     if kind != "timeout" or attempt == self.retries:
                         raise
+                    if self.shrink:
+                        messages = self.shrink(messages)
                     continue
                 self.breaker.success()
                 return out
@@ -137,6 +186,8 @@ class Supervisor:
 
         if not self.breaker.allow():
             return fail("기능 축소 (회로 열림, LLM 건너뜀)")
+        if self.budget and self.budget.remaining < 1:
+            return fail("기능 축소 (호출 예산 소진)")
         try:
             states.append("사전 계산")
             facts = dict(context)                     # LLM 없이 미리 정리한 근거 (파일 원문 아님)
@@ -155,4 +206,5 @@ class Supervisor:
         except Exception:
             return fail("감독자 실패")
         states.append("끝")
-        return {"grade": combine(fast_grade, ai_grade), "states": states, "reason": None, "llm_calls": len(calls)}
+        return {"grade": combine(fast_grade, ai_grade), "states": states, "reason": None, "llm_calls": len(calls),
+                "ai_grade": ai_grade}
