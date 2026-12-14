@@ -110,8 +110,20 @@ def shrink_messages(messages):
     return out
 
 
+REASON_CODES = set(Reason.__args__)
+
+
+def _cache_entry(v):
+    """캐시 값 → {"grade", "reasons"} 또는 None. 예전 형식(등급 문자열만)도 받는다. 모르는 코드는 버린다."""
+    if isinstance(v, str):
+        return {"grade": v, "reasons": []} if v in GRADES else None
+    if isinstance(v, dict) and v.get("grade") in GRADES and isinstance(v.get("reasons", []), list):
+        return {"grade": v["grade"], "reasons": [r for r in v.get("reasons", []) if r in REASON_CODES and r != "none"]}
+    return None
+
+
 class VerdictCache:
-    """키 → AI 등급. path가 있으면 JSON 파일로 남긴다(저장소 밖). 읽기·쓰기 실패는 캐시 없음으로."""
+    """키 → {"grade": AI 등급, "reasons": 인정된 이유 코드}. path가 있으면 JSON 파일로 남긴다(저장소 밖). 읽기·쓰기 실패는 캐시 없음으로."""
 
     def __init__(self, path=None):
         self.path = path
@@ -120,7 +132,8 @@ class VerdictCache:
             try:
                 with open(path, encoding="utf-8") as f:
                     raw = json.load(f)
-                self.data = {k: v for k, v in raw.items() if isinstance(k, str) and v in GRADES}
+                self.data = {k: e for k, e in ((k, _cache_entry(v)) for k, v in raw.items())
+                             if isinstance(k, str) and e}
             except (OSError, ValueError, AttributeError):
                 self.data = {}
 
@@ -132,8 +145,8 @@ class VerdictCache:
     def get(self, key):
         return self.data.get(key)
 
-    def put(self, key, grade):
-        self.data[key] = grade
+    def put(self, key, grade, reasons=()):
+        self.data[key] = {"grade": grade, "reasons": list(reasons)}
         if self.path:
             try:
                 with open(self.path, "w", encoding="utf-8") as f:
@@ -239,8 +252,8 @@ def judge(supervisor, fast_grade, signals, content, cache=None, file_hash=None, 
         key = cache.key(file_hash, model or os.environ.get("AIDR_OLLAMA_MODEL", DEFAULT_MODEL), fast_grade, signals)
         hit = cache.get(key)
         if hit:
-            return {"grade": combine(fast_grade, hit), "states": ["준비", "캐시", "끝"], "reason": None,
-                    "llm_calls": 0, "cached": True}
+            return {"grade": combine(fast_grade, hit["grade"]), "states": ["준비", "캐시", "끝"], "reason": None,
+                    "llm_calls": 0, "cached": True, "ai_grade": hit["grade"], "ai_reasons": list(hit["reasons"])}
     context = {"fast_grade": fast_grade, "signals": signals}
     seen = {}
 
@@ -256,9 +269,9 @@ def judge(supervisor, fast_grade, signals, content, cache=None, file_hash=None, 
                          parse_plan=parse_facts, parse_grade=parse_grade,
                          plan_prompt=lambda _facts: plan_messages(content),
                          final_prompt=final_prompt)
-    if key and out["reason"] is None:
-        cache.put(key, out["ai_grade"])
     out["cached"] = False
     if out["reason"] is None:
         out["ai_reasons"] = seen.get("reasons", [])
+        if key:
+            cache.put(key, out["ai_grade"], out["ai_reasons"])
     return out

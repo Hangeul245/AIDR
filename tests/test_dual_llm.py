@@ -190,6 +190,7 @@ def test_cache_hit_skips_llm(tmp_path):
     again = judge(sup, "정상", {SIG}, INJECT, cache=VerdictCache(tmp_path / "cache.json"), file_hash="aa", model="m")
     assert (first["cached"], again["cached"]) == (False, True)
     assert again["grade"] == "의심" and again["llm_calls"] == 0
+    assert again["ai_grade"] == "의심" and again["ai_reasons"] == ["downloads_and_runs"]
     assert len(final.seen) == 1
 
 
@@ -249,3 +250,15 @@ def test_prompt_version_bumped_changes_cache_key(monkeypatch):
     k = VerdictCache.key("aa", "m", "정상", [SIG])
     monkeypatch.setattr(d, "PROMPT_VERSION", "99")
     assert VerdictCache.key("aa", "m", "정상", [SIG]) != k
+
+
+def test_old_cache_format_still_read(tmp_path):
+    from aidr.dual_llm import VerdictCache
+    p = tmp_path / "cache.json"
+    key = VerdictCache.key("aa", "m", "정상", [SIG])
+    p.write_text(json.dumps({key: "의심", "k2": {"grade": "악성", "reasons": ["yara", "가짜", "none"]}}), encoding="utf-8")
+    cache = VerdictCache(p)
+    assert cache.data[key] == {"grade": "의심", "reasons": []}
+    assert cache.data["k2"] == {"grade": "악성", "reasons": ["yara"]}
+    out = judge(make_supervisor(Recorder(), Recorder()), "정상", {SIG}, INJECT, cache=cache, file_hash="aa", model="m")
+    assert (out["grade"], out["ai_grade"], out["ai_reasons"]) == ("의심", "의심", [])

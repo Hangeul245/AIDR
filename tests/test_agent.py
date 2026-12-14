@@ -101,3 +101,17 @@ def test_scan_folder_uses_agent_only_for_gray(tmp_path):
     out = scan_folder(tmp_path, set(), agent=spy)
     assert spy.seen == ["a.txt"]
     assert out["llm"] is True
+
+
+def test_cached_review_keeps_ai_grade_and_reasons(tmp_path):
+    from aidr.dual_llm import VerdictCache
+    p = tmp_path / "a.ps1"
+    p.write_text("Write-Host hi", encoding="utf-8")
+    cache = VerdictCache(tmp_path / "cache.json")
+    sup = make_supervisor(Rec(BAD), Rec(verdict("의심", "downloads_and_runs")))
+    Agent(supervisor=sup, cache=cache).review(p, result())
+    r = result()
+    Agent(supervisor=sup, cache=VerdictCache(tmp_path / "cache.json")).review(p, r)
+    assert r["ai"]["cached"] is True
+    assert r["ai"]["grade"] == "의심"
+    assert r["ai"]["reasons"] == ["downloads_and_runs"]
