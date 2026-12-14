@@ -6,9 +6,11 @@
 - 순서: 악성 → 의심 → 검토 필요 → 정상. 정상은 접어 둔다
 """
 import html
+from datetime import datetime
 from pathlib import Path
 
 ORDER = ("악성", "의심", "검토 필요", "정상")
+RANK = {"정상": 0, "검토 필요": 1, "의심": 2, "악성": 3}
 
 HEADLINE = {
     "악성": "악성 코드로 판정했습니다",
@@ -37,14 +39,27 @@ AI_CODES = {
 }
 
 
-def _ai_summary(ai):
+def _ai_summary(ai, final):
     if not ai:
         return None
     if ai.get("failed"):
         return {"text": "AI 분석을 끝내지 못했습니다. 그래서 정상으로 처리하지 않았습니다.", "reasons": []}
     reasons = [AI_CODES.get(c, "알 수 없는 근거") for c in ai.get("reasons", [])]
-    text = f"AI 분석 결과: {ai.get('grade') or '알 수 없음'}" + (" (이전 분석 재사용)" if ai.get("cached") else "")
+    grade = ai.get("grade") or "알 수 없음"
+    text = f"AI 분석 결과: {grade}"
+    if RANK.get(grade, 99) < RANK[final]:
+        text += f" (AI는 등급을 낮출 수 없어서 최종 등급은 {final} 그대로)"
+    if ai.get("cached"):
+        text += " (이전 분석 재사용)"
     return {"text": text, "reasons": reasons}
+
+
+def local_time(iso):
+    """UTC ISO 시각 → 이 PC 시간대 'YYYY-MM-DD HH:MM'. 못 읽으면 그대로."""
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return iso or ""
 
 
 def build(scan):
@@ -65,14 +80,14 @@ def build(scan):
             "reasons": list(r.get("reasons", [])),
             "signals": list(r.get("signals", [])) if grade != "정상" else [],
             "checks": list(r.get("checks", [])),
-            "ai": _ai_summary(r.get("ai")),
+            "ai": _ai_summary(r.get("ai"), grade),
             "action": ACTION[grade],
             "notes": notes,
         })
     items.sort(key=lambda i: (ORDER.index(i["grade"]), i["name"]))
     ai_used = [r["ai"] for r in scan.get("results", []) if r.get("ai")]
     return {
-        "scanned_at": scan.get("scanned_at"),
+        "scanned_at": local_time(scan.get("scanned_at")),
         "root": scan.get("root"),
         "total": scan.get("total", len(items)),
         "summary": {g: sum(1 for i in items if i["grade"] == g) for g in ORDER},

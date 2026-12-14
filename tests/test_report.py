@@ -60,3 +60,20 @@ def test_normal_folded_and_signals_hidden():
     out = report.render_html(rep)
     assert "<details><summary>정상 1개 보기</summary>" in out
     assert rep["items"][3]["signals"] == []
+
+
+def test_ai_lower_grade_is_explained():
+    s = scan()
+    s["results"][1]["ai"]["grade"] = "검토 필요"
+    item = report.build(s)["items"][1]
+    assert "낮출 수 없어서 최종 등급은 의심 그대로" in item["ai"]["text"]
+
+
+def test_ai_same_grade_no_note():
+    assert "낮출 수 없어서" not in report.build(scan())["items"][1]["ai"]["text"]
+
+
+def test_scanned_at_local_minutes():
+    t = report.build(scan())["scanned_at"]
+    assert len(t) == 16 and t[4] == "-" and t[13] == ":"
+    assert report.local_time("모름") == "모름"
