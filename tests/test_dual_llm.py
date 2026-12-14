@@ -224,3 +224,28 @@ def test_broken_cache_file_is_empty(tmp_path):
     p = tmp_path / "cache.json"
     p.write_text("{깨짐", encoding="utf-8")
     assert VerdictCache(p).data == {}
+
+
+def test_normal_with_false_citation_keeps_grade_drops_code():
+    out = run(Recorder(CLEAN), Recorder(verdict("정상", "downloads_and_runs")))
+    assert out["grade"] == "정상"
+    assert out["reason"] is None
+    assert out["ai_reasons"] == []
+
+
+def test_review_keeps_only_real_codes():
+    out = run(Recorder(BAD), Recorder(verdict("검토 필요", "hides_code", "yara", "script")))
+    assert out["grade"] == "검토 필요"
+    assert out["ai_reasons"] == ["hides_code", "script"]
+
+
+def test_raise_with_one_fake_code_is_rejected():
+    assert run(Recorder(BAD), Recorder(verdict("악성", "hides_code", "yara")))["grade"] == "검토 필요"
+
+
+def test_prompt_version_bumped_changes_cache_key(monkeypatch):
+    import aidr.dual_llm as d
+    from aidr.dual_llm import VerdictCache
+    k = VerdictCache.key("aa", "m", "정상", [SIG])
+    monkeypatch.setattr(d, "PROMPT_VERSION", "99")
+    assert VerdictCache.key("aa", "m", "정상", [SIG]) != k

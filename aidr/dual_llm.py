@@ -9,7 +9,9 @@
 - 오류 메시지에 LLM 답이나 파일 내용을 옮기지 않는다
 - 예열(12/12 실측): 모델이 메모리에 없으면 첫 호출이 60초를 넘겨 첫 파일이 검토 필요로 떨어졌다(120.1초 → 올라간 뒤 5.1초).
   검사 전에 warm_up으로 한 번 올려 두고, 실패하면 회로를 바로 열어 파일마다 기다리지 않는다
-- 근거 인용 검증(12/13): 지휘 LLM이 댄 이유 코드는 실제로 있는 신호나 참인 칸이어야 한다. 없는 근거를 대면 형식 오류
+- 근거 인용 검증(12/13): 지휘 LLM이 댄 이유 코드는 실제로 있는 신호나 참인 칸이어야 한다.
+  등급을 올리는 답(의심·악성)이 없는 근거를 대면 형식 오류. 올리지 않는 답(정상·검토 필요)은 틀린 코드만 버린다
+  (12/14 실측: qwen3.5:4b가 정상이라면서 거짓인 칸 이름을 이유로 대서 깨끗한 파일이 검토 필요로 떨어졌다)
 - 판정 캐시(12/13): 파일 해시 + 모델 + 프롬프트 버전 + Fast path 등급 + 신호가 같으면 LLM을 다시 부르지 않는다.
   규칙(YARA·ML)이 바뀌면 신호가 바뀌어 자동으로 새로 판정. 캐시가 깨져도 다시 부를 뿐, 등급은 여전히 올리기만
 """
@@ -33,7 +35,7 @@ DEFAULT_MODEL = "qwen3.5:4b"
 MAX_CONTENT = 4000          # 격리 LLM에 넘기는 글자 수 상한
 WARM_TIMEOUT = 180          # 모델을 처음 올릴 때만 길게
 KEEP_ALIVE = "30m"          # 검사 도중 모델이 내려가지 않게
-PROMPT_VERSION = "1"        # 프롬프트·스키마를 바꾸면 올린다 (캐시 무효화)
+PROMPT_VERSION = "2"        # 프롬프트·스키마를 바꾸면 올린다 (캐시 무효화)
 GRADES = ("정상", "검토 필요", "의심", "악성")
 SIGNAL_CODES = (("악성 해시", "hash"), ("YARA", "yara"), ("ML", "ml"), ("스크립트:", "script"), ("매크로:", "macro"))
 
@@ -83,16 +85,14 @@ def signal_codes(signals):
 
 
 def check_citations(verdict, signals, facts):
-    """이유 코드가 실제 근거에 있는지. none은 혼자만. 의심·악성은 근거가 하나 이상."""
+    """(등급, 인정된 이유 코드). 의심·악성은 모든 코드가 실제 근거여야 하고 하나 이상. 정상·검토 필요는 틀린 코드만 버린다."""
     available = signal_codes(signals) | {k for k, v in facts.model_dump().items() if v}
-    reasons = set(verdict.reasons)
-    if "none" in reasons and len(reasons) > 1:
-        raise CitationError("근거 불일치")
-    if reasons - available - {"none"}:
-        raise CitationError("근거 불일치")
-    if verdict.grade in ("의심", "악성") and not (reasons - {"none"}):
-        raise CitationError("근거 불일치")
-    return verdict.grade
+    cited = [r for r in verdict.reasons if r != "none"]
+    if verdict.grade in ("의심", "악성"):
+        if not cited or "none" in verdict.reasons or set(cited) - available:
+            raise CitationError("근거 불일치")
+        return verdict.grade, cited
+    return verdict.grade, [r for r in cited if r in available]
 
 
 START, END = "<<<파일 내용 시작>>>\n", "\n<<<파일 내용 끝>>>"
@@ -150,7 +150,8 @@ QUARANTINE_RULES = (
 )
 FINAL_RULES = (
     "너는 악성코드 검사 결과를 종합한다. 주어진 사실만 보고 grade(정상/검토 필요/의심/악성)와 "
-    "reasons(정해진 코드)를 JSON으로 답한다. 근거가 약하면 검토 필요."
+    "reasons(정해진 코드)를 JSON으로 답한다. 근거가 약하면 검토 필요. "
+    "reasons에는 facts에서 true인 칸 이름이나 signals에 해당하는 코드만 넣는다. 그런 게 없으면 [\"none\"]."
 )
 
 
@@ -248,7 +249,8 @@ def judge(supervisor, fast_grade, signals, content, cache=None, file_hash=None, 
         return final_messages(ctx, facts)
 
     def parse_grade(answer):
-        return check_citations(_parse(Verdict, answer), signals, seen["facts"])
+        grade, seen["reasons"] = check_citations(_parse(Verdict, answer), signals, seen["facts"])
+        return grade
 
     out = supervisor.run(fast_grade, context,
                          parse_plan=parse_facts, parse_grade=parse_grade,
@@ -257,4 +259,6 @@ def judge(supervisor, fast_grade, signals, content, cache=None, file_hash=None, 
     if key and out["reason"] is None:
         cache.put(key, out["ai_grade"])
     out["cached"] = False
+    if out["reason"] is None:
+        out["ai_reasons"] = seen.get("reasons", [])
     return out
