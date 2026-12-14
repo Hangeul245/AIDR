@@ -1,5 +1,6 @@
 """명령줄 실행
 python -m aidr scan <폴더> [--hashes 목록 ...] [--rules 규칙] [--models 모델 폴더] [--quarantine] [--out 결과.json]
+                       [--report 리포트.html] [--llm]   (--llm: 회색 지대만 로컬 LLM, 기본 꺼짐)
 python -m aidr quarantine list | restore <격리 ID>
 python -m aidr update   (MalwareBazaar 해시 목록 갱신)
 python -m aidr features <폴더> --out 특징.jsonl [--limit N] [--label 0] [--recursive]   (PE 특징 추출 + 요약)
@@ -19,6 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_HASHES = [ROOT / "hashes" / "known_bad.txt", feeds.DEFAULT_OUT]
 DEFAULT_RULES = ROOT / "rules" / "aidr.yar"
 DEFAULT_MODELS = Path(r"C:\airm\models")  # 저장소 바깥
+DEFAULT_LLM_CACHE = Path(r"C:\airm\cache\verdicts.json")  # 저장소 바깥
+DEFAULT_AUDIT_LOG = Path(r"C:\airm\cache\audit.jsonl")
 
 
 def load_all_hashes(paths):
@@ -48,6 +51,8 @@ def main(argv=None) -> int:
     scan.add_argument("--out", type=Path, help="결과 JSON 파일 경로 (없으면 화면에 출력)")
     scan.add_argument("--models", type=Path, default=DEFAULT_MODELS, help="ML 모델 폴더 (없으면 ML 생략)")
     scan.add_argument("--quarantine", action="store_true", help="악성 판정 파일을 격리")
+    scan.add_argument("--report", type=Path, help="사용자 리포트 HTML 파일 경로")
+    scan.add_argument("--llm", action="store_true", help="회색 지대 파일만 로컬 LLM(Ollama)으로 한 번 더 (기본 꺼짐)")
 
     q = sub.add_parser("quarantine", help="격리 목록 보기, 복구")
     q.add_argument("action", choices=["list", "restore"])
@@ -110,11 +115,16 @@ def main(argv=None) -> int:
         model = Model.load(args.models)  # 모델 해시가 다르면 여기서 멈춤 (ValueError)
     else:
         print(f"ML 모델 없음, ML 판정 생략: {args.models}", file=sys.stderr)
-    report = scan_folder(args.folder, bad, rules, model)
+    agent = _make_agent() if args.llm else None
+    report = scan_folder(args.folder, bad, rules, model, agent)
     if args.quarantine:
         _quarantine_malicious(report)
     text = json.dumps(report, ensure_ascii=False, indent=2)
 
+    if args.report:
+        from aidr import report as user_report
+        args.report.write_text(user_report.render_html(user_report.build(report)), encoding="utf-8")
+        print(f"리포트 저장 → {args.report}")
     if args.out:
         args.out.write_text(text, encoding="utf-8")
         print(f"검사 완료: {report['total']}개, 결과 저장 → {args.out}")
@@ -122,6 +132,16 @@ def main(argv=None) -> int:
     else:
         print(text)
     return 0
+
+def _make_agent():
+    """--llm: 예열이 실패해도 검사는 계속한다 (회색 지대 파일은 LLM 없이 검토 필요)."""
+    from aidr.agent import Agent
+    from aidr.dual_llm import VerdictCache
+    DEFAULT_LLM_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    agent = Agent(cache=VerdictCache(DEFAULT_LLM_CACHE), log_path=DEFAULT_AUDIT_LOG)
+    print("LLM 예열: " + ("준비됨" if agent.ready else "실패 (회색 지대 파일은 검토 필요로)"), file=sys.stderr)
+    return agent
+
 
 def _quarantine_malicious(report):
     """악성 판정만 격리한다. 결과에 격리 ID나 실패 이유를 남긴다."""
@@ -135,4 +155,4 @@ def _quarantine_malicious(report):
             r["quarantine_error"] = str(e) or type(e).__name__
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main())

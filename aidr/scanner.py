@@ -104,14 +104,20 @@ def _collect_extract(evidence: dict, path: Path, file_type: str) -> None:
     evidence["extract_signals"] = len(signals)
 
 
-def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None) -> dict:
-    """폴더 아래 모든 파일을 검사하고 요약과 함께 돌려준다. 바로가기(심볼릭 링크)는 따라가지 않는다."""
+def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None, agent=None) -> dict:
+    """폴더 아래 모든 파일을 검사하고 요약과 함께 돌려준다. 바로가기(심볼릭 링크)는 따라가지 않는다.
+
+    agent가 있으면(scan --llm) 회색 지대 파일만 AI 에이전트가 한 번 더 본다 (등급은 올리기만).
+    """
     root = Path(root)
     results = []
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
-        results.append(scan_file(path, bad_hashes, rules, model))
+        result = scan_file(path, bad_hashes, rules, model)
+        if agent is not None and result["verdict"] is not None:
+            agent.review(path, result)
+        results.append(result)
 
     summary = {grade: 0 for grade in ORDER}
     for r in results:
@@ -122,5 +128,6 @@ def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None) -> dic
         "root": str(root),
         "total": len(results),
         "summary": summary,
+        "llm": agent is not None,
         "results": results,
     }
