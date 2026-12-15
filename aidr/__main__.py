@@ -1,6 +1,7 @@
 """명령줄 실행
 python -m aidr scan <폴더> [--hashes 목록 ...] [--rules 규칙] [--models 모델 폴더] [--quarantine] [--out 결과.json]
-                       [--report 리포트.html] [--llm]   (--llm: 회색 지대만 로컬 LLM, 기본 꺼짐)
+                       [--report 리포트.html] [--llm] [--quiet] [--no-history]   (--llm: 회색 지대만 로컬 LLM, 기본 꺼짐)
+python -m aidr dashboard [--days 7] [--out 대시보드.html | --json | --build-ui ui/dist]   (검사 기록 대시보드)
 python -m aidr quarantine list | restore <격리 ID>
 python -m aidr update   (MalwareBazaar 해시 목록 갱신)
 python -m aidr features <폴더> --out 특징.jsonl [--limit N] [--label 0] [--recursive]   (PE 특징 추출 + 요약)
@@ -53,6 +54,16 @@ def main(argv=None) -> int:
     scan.add_argument("--quarantine", action="store_true", help="악성 판정 파일을 격리")
     scan.add_argument("--report", type=Path, help="사용자 리포트 HTML 파일 경로")
     scan.add_argument("--llm", action="store_true", help="회색 지대 파일만 로컬 LLM(Ollama)으로 한 번 더 (기본 꺼짐)")
+    scan.add_argument("--quiet", action="store_true", help="화면에 결과를 출력하지 않음 (앱에서 부를 때)")
+    scan.add_argument("--no-history", action="store_true", help="검사 기록(C:\\airm\\cache\\scans)에 남기지 않음")
+    scan.add_argument("--history", type=Path, help=argparse.SUPPRESS)
+
+    dash = sub.add_parser("dashboard", help="검사 기록 대시보드")
+    dash.add_argument("--days", type=int, default=7)
+    dash.add_argument("--out", type=Path, help="대시보드 HTML 파일 경로")
+    dash.add_argument("--json", action="store_true", help="화면 데이터 JSON을 출력 (앱에서 부를 때)")
+    dash.add_argument("--build-ui", type=Path, help="Tauri 화면 파일(index.html, app.js)을 만들 폴더")
+    dash.add_argument("--history", type=Path, help=argparse.SUPPRESS)
 
     q = sub.add_parser("quarantine", help="격리 목록 보기, 복구")
     q.add_argument("action", choices=["list", "restore"])
@@ -71,6 +82,8 @@ def main(argv=None) -> int:
     if args.command == "update":
         feeds.main()
         return 0
+    if args.command == "dashboard":
+        return _dashboard(args)
     if args.command == "quarantine":
         from aidr import quarantine
         if args.action == "list":
@@ -120,17 +133,40 @@ def main(argv=None) -> int:
     if args.quarantine:
         _quarantine_malicious(report)
     text = json.dumps(report, ensure_ascii=False, indent=2)
+    from aidr import report as user_report
+    rep = user_report.build(report)
+    say = (lambda *a: None) if args.quiet else print
 
+    if not args.no_history:
+        from aidr import history
+        try:
+            history.save(rep, report["scanned_at"], args.history)
+        except OSError:
+            print("검사 기록을 남기지 못함 (검사 결과는 그대로)", file=sys.stderr)
     if args.report:
-        from aidr import report as user_report
-        args.report.write_text(user_report.render_html(user_report.build(report)), encoding="utf-8")
-        print(f"리포트 저장 → {args.report}")
+        args.report.write_text(user_report.render_html(rep), encoding="utf-8")
+        say(f"리포트 저장 → {args.report}")
     if args.out:
         args.out.write_text(text, encoding="utf-8")
-        print(f"검사 완료: {report['total']}개, 결과 저장 → {args.out}")
-        print("요약:", report["summary"])
+        say(f"검사 완료: {report['total']}개, 결과 저장 → {args.out}")
+        say("요약:", report["summary"])
     else:
-        print(text)
+        say(text)
+    return 0
+
+
+def _dashboard(args):
+    from aidr import dashboard, history
+    if args.build_ui:
+        print(f"화면 파일 → {dashboard.build_ui(args.build_ui)}")
+        return 0
+    data = dashboard.build(history.load(args.history), days=args.days)
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False))
+        return 0
+    out = args.out or Path("dashboard.html")
+    out.write_text(dashboard.render_html(data), encoding="utf-8")
+    print(f"대시보드 저장 → {out}")
     return 0
 
 def _make_agent():

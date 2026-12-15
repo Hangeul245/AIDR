@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "메인 창: 기본 코어 권한만. 파일·셸·네트워크 플러그인 없음",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
