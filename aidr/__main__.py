@@ -160,7 +160,8 @@ def _dashboard(args):
     if args.build_ui:
         print(f"화면 파일 → {dashboard.build_ui(args.build_ui)}")
         return 0
-    data = dashboard.build(history.load(args.history), days=args.days)
+    status = dashboard.engine_status(DEFAULT_HASHES, DEFAULT_RULES, DEFAULT_MODELS, feeds.DEFAULT_OUT)
+    data = dashboard.build(history.load(args.history), days=args.days, status=status)
     if args.json:
         print(json.dumps(data, ensure_ascii=False))
         return 0
