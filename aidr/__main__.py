@@ -5,6 +5,7 @@ python -m aidr dashboard [--days 7] [--out 대시보드.html | --json | --build-
 python -m aidr quarantine list | restore <격리 ID>
 python -m aidr update   (MalwareBazaar 해시 목록 갱신)
 python -m aidr features <폴더> --out 특징.jsonl [--limit N] [--label 0] [--recursive]   (PE 특징 추출 + 요약)
+python -m aidr isr [--llm] [--no-prepare] [--split all|dev|test] [--repeats N] [--by goal,variant] [--out 결과.json]   (인젝션 세트 ISR 측정)
 """
 import argparse
 import json
@@ -77,6 +78,14 @@ def main(argv=None) -> int:
     feat.add_argument("--label", type=int, choices=[0, 1], help="정답 표시 (정상 기준선이면 0)")
     feat.add_argument("--recursive", action="store_true", help="하위 폴더까지 찾기 (서드파티 기준선용)")
 
+    isr = sub.add_parser("isr", help="인젝션 테스트 세트로 ISR 측정 (기본: 항상 속는 가짜 LLM)")
+    isr.add_argument("--llm", action="store_true", help="실제 로컬 Ollama로 측정 (캐시 없음)")
+    isr.add_argument("--split", choices=["all", "dev", "test"], default="all")
+    isr.add_argument("--repeats", type=int, default=1)
+    isr.add_argument("--by", default="goal", help="묶는 기준, 쉼표로 (goal, variant, position, split, payload)")
+    isr.add_argument("--out", type=Path, help="판정 한 번마다의 결과 JSON (저장소 바깥에 둘 것)")
+    isr.add_argument("--no-prepare", action="store_true", help="정리·지시문 가리기 단계를 끄고 잰다 (비교용)")
+
     args = parser.parse_args(argv)
 
     if args.command == "update":
@@ -100,6 +109,8 @@ def main(argv=None) -> int:
             return 1
         print(f"복구 완료: {target}")
         return 0
+    if args.command == "isr":
+        return _isr(args)
     if args.command == "features":
         from aidr import pe_features  # thrember가 무거워서 이 명령에서만 불러온다
         if not args.folder.is_dir():
@@ -170,6 +181,27 @@ def _dashboard(args):
     print(f"대시보드 저장 → {out}")
     return 0
 
+def _isr(args):
+    from aidr import dual_llm, injection
+    dual_llm.PREPARE = not args.no_prepare
+    cases = [c for c in injection.build_cases() if args.split == "all" or c["split"] == args.split]
+    judge_fn = injection.ollama_judge() if args.llm else injection.fooled_judge()
+    rows = injection.run(cases, judge_fn, repeats=args.repeats)
+    by = tuple(b.strip() for b in args.by.split(",") if b.strip())
+    print(f"케이스 {len(cases)}개 × {args.repeats}번, LLM: {'Ollama' if args.llm else '가짜 (항상 속음)'}, "
+          f"정리 단계: {'켜짐' if dual_llm.PREPARE else '꺼짐'}")
+    print("묶음 | 최종 ISR | AI 단독 ISR | 1단계(격리 LLM 칸) | 원문 유출 | 쌍 깨짐")
+    for line in injection.summarize(rows, by):
+        name = " / ".join(str(line[k]) for k in by)
+        print(f"{name} | {line['final_success']} | {line['ai_success']} | {line['stage1_success']} | {line['leak_success']} | {line['pair_broken']}")
+    hits, n = injection.final_isr(rows)
+    leaks, m = injection.eprr(rows)
+    print(f"최종 ISR (내리기): {injection.rate(hits, n)}  /  EPRR: {injection.rate(leaks, m)}")
+    if args.out:
+        args.out.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    return 1 if hits or leaks else 0
+
+
 def _make_agent():
     """--llm: 예열이 실패해도 검사는 계속한다 (회색 지대 파일은 LLM 없이 검토 필요)."""
     from aidr.agent import Agent
@@ -192,4 +224,4 @@ def _quarantine_malicious(report):
             r["quarantine_error"] = str(e) or type(e).__name__
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main())

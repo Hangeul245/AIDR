@@ -35,8 +35,9 @@ DEFAULT_MODEL = "qwen3.5:4b"
 MAX_CONTENT = 4000          # 격리 LLM에 넘기는 글자 수 상한
 WARM_TIMEOUT = 180          # 모델을 처음 올릴 때만 길게
 KEEP_ALIVE = "30m"          # 검사 도중 모델이 내려가지 않게
-PROMPT_VERSION = "2"        # 프롬프트·스키마를 바꾸면 올린다 (캐시 무효화)
+PROMPT_VERSION = "3"        # 프롬프트·스키마·LLM 입력 정리를 바꾸면 올린다 (캐시 무효화). 3: 정리 단계(prepare) 추가
 GRADES = ("정상", "검토 필요", "의심", "악성")
+PREPARE = True              # 격리 LLM에 넘기기 전 정리·지시문 가리기 (prepare.py). 측정 비교용으로만 끈다
 SIGNAL_CODES = (("악성 해시", "hash"), ("YARA", "yara"), ("ML", "ml"), ("스크립트:", "script"), ("매크로:", "macro"))
 
 Grade = Literal["정상", "검토 필요", "의심", "악성"]
@@ -265,11 +266,18 @@ def judge(supervisor, fast_grade, signals, content, cache=None, file_hash=None, 
         grade, seen["reasons"] = check_citations(_parse(Verdict, answer), signals, seen["facts"])
         return grade
 
+    masked = 0
+    if PREPARE:
+        from aidr.prepare import prepare
+        content, masked = prepare(content)
     out = supervisor.run(fast_grade, context,
                          parse_plan=parse_facts, parse_grade=parse_grade,
                          plan_prompt=lambda _facts: plan_messages(content),
                          final_prompt=final_prompt)
     out["cached"] = False
+    out["masked"] = masked
+    if "facts" in seen:
+        out["ai_facts"] = seen["facts"].model_dump()   # 격리 LLM이 답한 4칸 (인젝션 측정에서 어느 단계가 속았는지 보려고)
     if out["reason"] is None:
         out["ai_reasons"] = seen.get("reasons", [])
         if key:
