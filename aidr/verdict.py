@@ -25,6 +25,8 @@ def decide(evidence):
       ml_error: str
       weak: [약한 신호 문장, ...]   (확장자 위장, 스크립트·매크로 신호 등 scanner가 모은 것)
       extract_error: str           (스크립트·매크로 검사 실패)
+      inflated: int                (64MB 넘는 PE의 큰 영역이 거의 비어 있음 = 크기 부풀리기 흔적, 바이트)
+      ml_body_only: int            (큰 PE라 본체만 ML에 넣음, 뺀 덧붙은 데이터 바이트. 등급에는 영향 없음)
     """
     grade = "정상"
     reasons, signals = [], list(evidence.get("weak", []))
@@ -49,6 +51,14 @@ def decide(evidence):
         reasons.append("ML 점수가 0.1% 선 초과")
     elif level == "research":
         signals.append("ML 점수가 1% 선 초과")
+
+    if evidence.get("inflated"):
+        mb = evidence["inflated"] // (1024 * 1024)
+        if evidence.get("ml_error"):   # 본체까지 부풀려서 ML도 못 봄 (리소스 부풀리기)
+            grade = raise_to(grade, "의심")
+            reasons.append(f"크기 부풀리기 흔적: 거의 빈 영역 {mb}MB, ML로 볼 수 없음")
+        else:
+            signals.append(f"크기 부풀리기 흔적: 거의 빈 영역 {mb}MB")
 
     for key, label in (("yara_error", "YARA 검사 실패"), ("yara_partial", "YARA 부분 검사"), ("ml_error", "ML 판정 실패"),
                        ("extract_error", "스크립트·매크로 검사 실패")):
@@ -83,12 +93,13 @@ def checks(evidence):
     else:
         out.append("YARA: " + (skipped or "안 함 (규칙 없음)"))
 
+    body = f" (본체만, 덧붙은 데이터 {evidence['ml_body_only'] // (1024 * 1024)}MB 제외)" if evidence.get("ml_body_only") else ""
     if "ml_level" in evidence:
-        out.append("ML: " + ML_LEVEL_TEXT.get(evidence["ml_level"], "알 수 없음"))
+        out.append("ML: " + ML_LEVEL_TEXT.get(evidence["ml_level"], "알 수 없음") + body)
     elif evidence.get("ml_error"):
         out.append("ML: 실패")
     elif evidence.get("ml_skipped"):
-        out.append("ML: 대상 아님 (32비트 아님)")
+        out.append("ML: 대상 아님 (32비트 아님)" + body)
     else:
         out.append("ML: " + (skipped or evidence.get("ml_not_run", "안 함")))
 

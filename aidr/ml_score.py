@@ -29,10 +29,10 @@ class Model:
         booster, thresholds = load_checked(models_dir)
         return cls(booster, thresholds["levels"])
 
-    def level_of(self, path):
-        """파일 → ML 단계 이름 또는 None. 32비트가 아니면 "skip"."""
+    def level_of(self, path, info=None):
+        """파일 → ML 단계 이름 또는 None. 32비트가 아니면 "skip". 큰 파일은 본체만 (info["overlay_bytes"])."""
         try:
-            raw = isolate.extract_pe_raw(path)  # 파싱은 작업 프로세스에서
+            raw = isolate.extract_pe_raw(path, info=info)  # 파싱은 작업 프로세스에서
         except pe_features.FeatureError as e:
             raise MLError(str(e)) from None
         machine = raw.get("header", {}).get("coff", {}).get("machine")
@@ -44,4 +44,4 @@ class Model:
             score = float(self.booster.predict(vec.reshape(1, -1))[0])
         except Exception as e:  # 외부 라이브러리 예외를 모두 실패로
             raise MLError(f"점수 계산 실패: {type(e).__name__}") from None
-        return ml_level(score, self.levels)
+        return ml_level(score, self.levels)

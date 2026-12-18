@@ -5,6 +5,7 @@
 - 문자열 특징은 원문이 아니라 개수·분포만 남으므로 사용자 파일 내용이 결과에 남지 않는다
 """
 import json
+import os
 from pathlib import Path
 
 from aidr.filetype import identify
@@ -39,6 +40,30 @@ def extract_bytes(bytez):
 def extract_file(path):
     """PE 파일 하나의 raw 특징(dict). 실패하면 FeatureError."""
     return extract_bytes(read_checked(path))
+
+
+def read_for_ml(path, info=None):
+    """ML용 읽기. MAX_BYTES 이하면 통째로, 넘으면 본체(섹션 끝까지)만. 본체도 넘으면 FeatureError(크기 초과).
+
+    본체만 읽었으면 info["overlay_bytes"]에 뺀 덧붙은 데이터 크기를 남긴다 (12/19, 기획 검토 안건 1).
+    """
+    from aidr import bigfile
+    path = Path(path)
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            if size <= MAX_BYTES:
+                return f.read()
+            lay = bigfile.layout(f, size)
+            if lay is None or lay["body_end"] > MAX_BYTES:
+                raise FeatureError(f"크기 초과 ({size}바이트)")
+            f.seek(0)
+            data = f.read(lay["body_end"])
+    except OSError as e:
+        raise FeatureError(f"읽기 실패: {type(e).__name__}") from None
+    if info is not None:
+        info["overlay_bytes"] = size - len(data)
+    return data
 
 
 def read_checked(path):
@@ -119,4 +144,4 @@ def summarize(jsonl_path):
         "시작 섹션이 .text 아님%": pct(lambda r: r.get("section", {}).get("entry") not in (".text", "")),
         "엔트로피 7 이상 섹션%": pct(lambda r: any(s.get("entropy", 0) >= 7 for s in sections(r))),
         "평균 파일 엔트로피": round(sum(r.get("general", {}).get("entropy", 0) for r in rows) / n, 2),
-    }
+    }

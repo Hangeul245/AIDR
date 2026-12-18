@@ -57,7 +57,7 @@ class FakeModel:
     def __init__(self, result):
         self.result = result
 
-    def level_of(self, path):
+    def level_of(self, path, info=None):
         if isinstance(self.result, Exception):
             raise self.result
         return self.result

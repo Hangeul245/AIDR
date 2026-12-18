@@ -5,18 +5,19 @@ from pathlib import Path
 
 import yara
 
-from aidr import hashes, isolate, macro_scan, script_scan
+from aidr import bigfile, hashes, isolate, macro_scan, script_scan
 from aidr.filetype import extension_mismatch, identify
 from aidr.grades import ORDER
 from aidr.ml_score import MLError
-from aidr.pe_features import FeatureError
+from aidr.pe_features import MAX_BYTES, FeatureError
 from aidr.verdict import checks, decide
 from aidr.yara_scan import match_file
 
-def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None) -> dict:
+def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None, cache=None) -> dict:
     """파일 하나를 검사한다. 파일은 읽기만 하고 절대 실행하지 않는다.
 
     근거만 모으고 등급은 verdict.decide가 정한다.
+    cache(result_cache.ResultCache)가 있으면 악성 해시 비교 뒤에 지난 결과를 찾아 쓰고, 새 결과는 저장한다.
     """
     result = {
         "path": str(path),
@@ -43,6 +44,12 @@ def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None) -> dict:
         evidence["weak"].append("확장자 위장 의심 (실행 파일인데 문서·이미지 확장자)")
 
     evidence["hash_match"] = result["sha256"] in bad_hashes
+    if not evidence["hash_match"] and cache is not None:
+        hit = cache.get(result["sha256"])
+        if hit:
+            result.update(hit)
+            result["cached"] = True
+            return result
     if not evidence["hash_match"]:  # 확정 근거가 있으면 나머지 검사는 건너뛴다
         if rules is not None:
             _collect_yara(evidence, path, rules)
@@ -52,12 +59,16 @@ def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None) -> dict:
             evidence["ml_not_run"] = "안 함 (모델 없음)"
         else:
             _collect_ml(evidence, path, model)
+        if result["file_type"] == "pe" and result["size"] > MAX_BYTES:
+            _collect_inflated(evidence, path)
         _collect_extract(evidence, path, result["file_type"])
 
     result["verdict"], result["reasons"], result["signals"] = decide(evidence)
     result["checks"] = checks(evidence)
     if evidence.get("ml_skipped"):
         result["notes"] = ["ML 대상 아님 (32비트 아님)"]
+    if cache is not None and not evidence["hash_match"]:
+        cache.put(result["sha256"], result)
     return result
 
 
@@ -74,15 +85,28 @@ def _collect_yara(evidence: dict, path: Path, rules) -> None:
 
 def _collect_ml(evidence: dict, path: Path, model) -> None:
     """ML 단계를 근거에 넣는다. 32비트가 아니면 메모만 남기고, 실패는 ml_error."""
+    info = {}
     try:
-        level = model.level_of(path)
+        level = model.level_of(path, info=info)
     except MLError as e:
         evidence["ml_error"] = str(e)
         return
+    if info.get("overlay_bytes"):
+        evidence["ml_body_only"] = info["overlay_bytes"]   # 큰 파일: 본체만 봄 (덧붙은 데이터 크기)
     if level == "skip":
         evidence["ml_skipped"] = True  # 판정에는 안 씀. 결과에 메모만
         return
     evidence["ml_level"] = level
+
+
+def _collect_inflated(evidence: dict, path: Path) -> None:
+    """64MB 넘는 PE: 큰 영역이 거의 비었으면(크기 부풀리기) inflated. 구조를 못 읽으면 아무것도 안 남긴다 (ML 쪽 실패가 따로 남음)."""
+    try:
+        info = bigfile.inspect(path)
+    except OSError:
+        return
+    if info and info["inflated"]:
+        evidence["inflated"] = info["inflated"]
 
 
 EXTRACT_TASKS = {"script": ("script", "스크립트"), "ole": ("macro", "매크로"), "zip": ("macro", "매크로")}
@@ -108,7 +132,7 @@ def _collect_extract(evidence: dict, path: Path, file_type: str) -> None:
     evidence["extract_signals"] = len(signals)
 
 
-def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None, agent=None) -> dict:
+def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None, agent=None, cache=None) -> dict:
     """폴더 아래 모든 파일을 검사하고 요약과 함께 돌려준다. 바로가기(심볼릭 링크)는 따라가지 않는다.
 
     agent가 있으면(scan --llm) 회색 지대 파일만 AI 에이전트가 한 번 더 본다 (등급은 올리기만).
@@ -118,11 +142,13 @@ def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None, agent=
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
-        result = scan_file(path, bad_hashes, rules, model)
+        result = scan_file(path, bad_hashes, rules, model, cache)
         if agent is not None and result["verdict"] is not None:
             agent.review(path, result)
         results.append(result)
 
+    if cache is not None:
+        cache.save()
     summary = {grade: 0 for grade in ORDER}
     for r in results:
         summary[r["verdict"]] += 1
@@ -133,5 +159,6 @@ def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None, agent=
         "total": len(results),
         "summary": summary,
         "llm": agent is not None,
+        "cached": cache.hits if cache is not None else 0,
         "results": results,
     }

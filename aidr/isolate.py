@@ -138,9 +138,9 @@ def run_isolated(task, data, timeout=None):
     return _worker.request(task, data, timeout)
 
 
-def extract_pe_raw(path, timeout=None):
-    """경로 → PE raw 특징. 읽기는 여기서, 파싱은 작업 프로세스에서. 실패는 전부 FeatureError."""
-    bytez = pe_features.read_checked(path)
+def extract_pe_raw(path, timeout=None, info=None):
+    """경로 → PE raw 특징. 읽기는 여기서(큰 파일은 본체만), 파싱은 작업 프로세스에서. 실패는 전부 FeatureError."""
+    bytez = pe_features.read_for_ml(path, info)
     try:
         out = run_isolated("pe_raw", bytez, timeout)
     except IsolationError as e:

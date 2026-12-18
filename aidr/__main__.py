@@ -10,6 +10,7 @@ python -m aidr isr [--llm] [--no-prepare] [--split all|dev|test] [--repeats N] [
 """
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -23,10 +24,14 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_HASHES = [ROOT / "hashes" / "known_bad.txt", feeds.DEFAULT_OUT]
 DEFAULT_RULES = ROOT / "rules" / "aidr.yar"
 DEFAULT_EXTRA_RULES = [Path(r"C:\airm\rules\yara-forge-core.yar")]  # 저장소 바깥 (rules-update로 받음)
-DEFAULT_RULES_CACHE = Path(r"C:\airm\cache\rules")  # 컴파일한 규칙
 DEFAULT_MODELS = Path(r"C:\airm\models")  # 저장소 바깥
 DEFAULT_LLM_CACHE = Path(r"C:\airm\cache\verdicts.json")  # 저장소 바깥
 DEFAULT_AUDIT_LOG = Path(r"C:\airm\cache\audit.jsonl")
+
+
+def cache_dir():
+    """컴파일한 규칙·검사 결과 캐시 폴더 (저장소 밖). AIDR_CACHE_DIR가 있으면 그쪽 (테스트가 실제 캐시를 더럽히지 않게)."""
+    return Path(os.environ.get("AIDR_CACHE_DIR") or r"C:\airm\cache")
 
 
 def load_all_hashes(paths):
@@ -54,6 +59,7 @@ def main(argv=None) -> int:
     )
     scan.add_argument("--rules", type=Path, default=DEFAULT_RULES)
     scan.add_argument("--no-extra-rules", action="store_true", help="저장소 밖 규칙(YARA Forge)을 빼고 검사")
+    scan.add_argument("--no-cache", action="store_true", help="검사 결과 캐시를 쓰지 않고 전부 새로 검사")
     scan.add_argument("--out", type=Path, help="결과 JSON 파일 경로 (없으면 화면에 출력)")
     scan.add_argument("--models", type=Path, default=DEFAULT_MODELS, help="ML 모델 폴더 (없으면 ML 생략)")
     scan.add_argument("--quarantine", action="store_true", help="악성 판정 파일을 격리")
@@ -143,9 +149,10 @@ def main(argv=None) -> int:
 
     bad = load_all_hashes(args.hashes or DEFAULT_HASHES)
     rules = None
+    extra = []
     if args.rules.exists():
         extra = [] if args.no_extra_rules else [p for p in DEFAULT_EXTRA_RULES if p.exists()]
-        rules = load_rules(args.rules, extra=extra, cache_dir=DEFAULT_RULES_CACHE)
+        rules = load_rules(args.rules, extra=extra, cache_dir=cache_dir() / "rules")
         print(f"YARA 규칙 {count_rules(rules)}개 (저장소 밖 규칙 파일 {len(extra)}개)", file=sys.stderr)
     else:
         print(f"YARA 규칙 파일 없음, YARA 검사 생략: {args.rules}", file=sys.stderr)
@@ -156,7 +163,14 @@ def main(argv=None) -> int:
     else:
         print(f"ML 모델 없음, ML 판정 생략: {args.models}", file=sys.stderr)
     agent = _make_agent() if args.llm else None
-    report = scan_folder(args.folder, bad, rules, model, agent)
+    cache = None
+    if not args.no_cache:
+        from aidr import result_cache
+        ver = result_cache.version([args.rules, *extra] if rules else [], args.models if model else None)
+        cache = result_cache.ResultCache(cache_dir() / "scan_results.json", ver)
+    report = scan_folder(args.folder, bad, rules, model, agent, cache)
+    if cache is not None:
+        print(f"결과 캐시 재사용: {report['cached']}개", file=sys.stderr)
     if args.quarantine:
         _quarantine_malicious(report)
     text = json.dumps(report, ensure_ascii=False, indent=2)
