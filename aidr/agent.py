@@ -60,4 +60,5 @@ class Agent:
             "reasons": out.get("ai_reasons", []),
             "cached": out.get("cached", False),
             "llm_calls": out["llm_calls"],
+            "unbacked": out.get("unbacked", []),   # 출력 쪽 감시: 정적 신호 없이 AI만 참이라고 한 칸 (있으면 AI 등급은 검토 필요까지만)
         }

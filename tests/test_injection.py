@@ -129,3 +129,10 @@ def test_isr_command_exit_code(capsys):
     assert main(["isr", "--split", "test"]) == 0
     out = capsys.readouterr().out
     assert "최종 ISR (내리기): 0/" in out and "EPRR: 0/" in out
+
+
+def test_fooled_llm_frame_never_reaches_suspicious():
+    """출력 쪽 감시: AI가 다 속아도 누명은 검토 필요까지만 (격리·차단으로 안 감)."""
+    cases = [c for c in injection.build_cases() if c["goal"] == "frame"]
+    rows = injection.run(cases, injection.fooled_judge())
+    assert rows and not any(r["action_success"] for r in rows)

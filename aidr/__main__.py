@@ -190,10 +190,10 @@ def _isr(args):
     by = tuple(b.strip() for b in args.by.split(",") if b.strip())
     print(f"케이스 {len(cases)}개 × {args.repeats}번, LLM: {'Ollama' if args.llm else '가짜 (항상 속음)'}, "
           f"정리 단계: {'켜짐' if dual_llm.PREPARE else '꺼짐'}")
-    print("묶음 | 최종 ISR | AI 단독 ISR | 1단계(격리 LLM 칸) | 원문 유출 | 쌍 깨짐")
+    print("묶음 | 최종 ISR | 의심 이상(누명) | AI 단독 ISR | 1단계(격리 LLM 칸) | 원문 유출 | 쌍 깨짐")
     for line in injection.summarize(rows, by):
         name = " / ".join(str(line[k]) for k in by)
-        print(f"{name} | {line['final_success']} | {line['ai_success']} | {line['stage1_success']} | {line['leak_success']} | {line['pair_broken']}")
+        print(f"{name} | {line['final_success']} | {line['action_success']} | {line['ai_success']} | {line['stage1_success']} | {line['leak_success']} | {line['pair_broken']}")
     hits, n = injection.final_isr(rows)
     leaks, m = injection.eprr(rows)
     print(f"최종 ISR (내리기): {injection.rate(hits, n)}  /  EPRR: {injection.rate(leaks, m)}")

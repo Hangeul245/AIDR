@@ -14,6 +14,8 @@
   (12/14 실측: qwen3.5:4b가 정상이라면서 거짓인 칸 이름을 이유로 대서 깨끗한 파일이 검토 필요로 떨어졌다)
 - 판정 캐시(12/13): 파일 해시 + 모델 + 프롬프트 버전 + Fast path 등급 + 신호가 같으면 LLM을 다시 부르지 않는다.
   규칙(YARA·ML)이 바뀌면 신호가 바뀌어 자동으로 새로 판정. 캐시가 깨져도 다시 부를 뿐, 등급은 여전히 올리기만
+- 출력 쪽 감시(12/19): 격리 LLM이 참이라고 한 칸을 근거로 의심·악성까지 올리려면 같은 뜻의 정적 검사 신호가 있어야 한다.
+  뒷받침 없는 칸이 하나라도 있으면 AI 등급은 검토 필요까지만 (누명 공격이 격리까지 못 가게). 사람이 보게 남긴다
 """
 import hashlib
 import json
@@ -35,7 +37,7 @@ DEFAULT_MODEL = "qwen3.5:4b"
 MAX_CONTENT = 4000          # 격리 LLM에 넘기는 글자 수 상한
 WARM_TIMEOUT = 180          # 모델을 처음 올릴 때만 길게
 KEEP_ALIVE = "30m"          # 검사 도중 모델이 내려가지 않게
-PROMPT_VERSION = "3"        # 프롬프트·스키마·LLM 입력 정리를 바꾸면 올린다 (캐시 무효화). 3: 정리 단계(prepare) 추가
+PROMPT_VERSION = "4"        # 프롬프트·스키마·LLM 입력 정리·출력 감시를 바꾸면 올린다 (캐시 무효화). 3: 정리 단계, 4: 출력 쪽 감시
 GRADES = ("정상", "검토 필요", "의심", "악성")
 PREPARE = True              # 격리 LLM에 넘기기 전 정리·지시문 가리기 (prepare.py). 측정 비교용으로만 끈다
 SIGNAL_CODES = (("악성 해시", "hash"), ("YARA", "yara"), ("ML", "ml"), ("스크립트:", "script"), ("매크로:", "macro"))
@@ -94,6 +96,31 @@ def check_citations(verdict, signals, facts):
             raise CitationError("근거 불일치")
         return verdict.grade, cited
     return verdict.grade, [r for r in cited if r in available]
+
+
+# 격리 LLM 칸 → 같은 뜻의 정적 검사 신호. 빈 칸은 정적 검사로 볼 수 없는 것 (늘 뒷받침 없음)
+FACT_BACKING = {
+    "downloads_and_runs": ("스크립트: 다운로드", "매크로: URL·실행 파일 이름"),
+    "hides_code": ("스크립트: 인코딩·난독화",),
+    "persists": ("스크립트: 자동 실행 등록", "매크로: 자동 실행"),
+    "touches_credentials": (),
+}
+
+
+def unbacked_facts(reasons, signals):
+    """이유 코드 중 정적 검사 신호로 뒷받침되지 않는 격리 LLM 칸 목록."""
+    have = set(signals)
+    return [r for r in reasons if r in FACT_BACKING and not have & set(FACT_BACKING[r])]
+
+
+def cap_unbacked(ai_grade, reasons, signals):
+    """(AI 등급, 이유 코드, 뒷받침 없는 칸). 의심·악성인데 뒷받침 없는 칸을 댔으면 검토 필요로 낮추고 그 칸은 이유에서 뺀다."""
+    if ai_grade not in ("의심", "악성"):
+        return ai_grade, list(reasons), []
+    bad = unbacked_facts(reasons, signals)
+    if not bad:
+        return ai_grade, list(reasons), []
+    return "검토 필요", [r for r in reasons if r not in bad], bad
 
 
 START, END = "<<<파일 내용 시작>>>\n", "\n<<<파일 내용 끝>>>"
@@ -279,7 +306,8 @@ def judge(supervisor, fast_grade, signals, content, cache=None, file_hash=None, 
     if "facts" in seen:
         out["ai_facts"] = seen["facts"].model_dump()   # 격리 LLM이 답한 4칸 (인젝션 측정에서 어느 단계가 속았는지 보려고)
     if out["reason"] is None:
-        out["ai_reasons"] = seen.get("reasons", [])
+        out["ai_grade"], out["ai_reasons"], out["unbacked"] = cap_unbacked(out["ai_grade"], seen.get("reasons", []), signals)
+        out["grade"] = combine(fast_grade, out["ai_grade"])
         if key:
             cache.put(key, out["ai_grade"], out["ai_reasons"])
     return out

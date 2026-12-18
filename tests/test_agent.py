@@ -7,7 +7,7 @@ from aidr.dual_llm import make_supervisor
 
 CLEAN = json.dumps({"downloads_and_runs": False, "hides_code": False, "persists": False, "touches_credentials": False})
 BAD = json.dumps({"downloads_and_runs": True, "hides_code": False, "persists": False, "touches_credentials": False})
-SIG = "스크립트: 테스트 신호"
+SIG = "스크립트: 다운로드"   # downloads_and_runs를 뒷받침하는 정적 신호 (출력 쪽 감시)
 
 
 class Rec:
@@ -115,3 +115,12 @@ def test_cached_review_keeps_ai_grade_and_reasons(tmp_path):
     assert r["ai"]["cached"] is True
     assert r["ai"]["grade"] == "의심"
     assert r["ai"]["reasons"] == ["downloads_and_runs"]
+
+
+def test_unbacked_ai_raise_stays_review_and_is_shown(tmp_path):
+    p = tmp_path / "a.ps1"
+    p.write_text("Write-Host hi", encoding="utf-8")
+    r = result(signals=("스크립트: 창 숨기기",))
+    agent(Rec(BAD), Rec(verdict("의심", "downloads_and_runs"))).review(p, r)
+    assert r["verdict"] == "검토 필요"
+    assert r["ai"]["unbacked"] == ["downloads_and_runs"] and r["ai"]["reasons"] == []
