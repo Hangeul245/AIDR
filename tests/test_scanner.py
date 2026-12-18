@@ -103,7 +103,7 @@ def test_yara_read_failure_is_review(tmp_path, monkeypatch):
     f = tmp_path / "a.txt"
     f.write_text("x", encoding="utf-8")
 
-    def boom(rules, path, timeout=10, info=None):
+    def boom(rules, path, timeout=10, info=None, body_end=None):
         raise PermissionError("locked")
 
     monkeypatch.setattr(scanner, "match_file", boom)
@@ -180,7 +180,7 @@ def test_partial_yara_is_review(tmp_path, monkeypatch):
     f = tmp_path / "big.bin"
     f.write_bytes(b"x")
 
-    def partial(rules, path, timeout=10, info=None):
+    def partial(rules, path, timeout=10, info=None, body_end=None):
         info["partial"] = True
         return []
 
@@ -195,7 +195,7 @@ def test_yara_memory_error_is_review_not_crash(tmp_path, monkeypatch):
     f = tmp_path / "a.bin"
     f.write_bytes(b"x")
 
-    def oom(rules, path, timeout=10, info=None):
+    def oom(rules, path, timeout=10, info=None, body_end=None):
         raise MemoryError()
 
     monkeypatch.setattr(scanner, "match_file", oom)

@@ -71,12 +71,13 @@ def _match(rules, data, timeout):
     return [(m.rule, severity_of(m.meta)) for m in rules.match(data=data, timeout=timeout)]
 
 
-def match_file(rules, path, timeout=10, info=None):
+def match_file(rules, path, timeout=10, info=None, body_end=None):
     """걸린 규칙을 [(규칙 이름, 심각도), ...]로 돌려준다.
 
     경로를 YARA에 직접 넘기면 Windows에서 한글 경로를 못 연다(yara-python 이슈 #176).
     그래서 파일을 mmap으로 열어 내용(data)을 넘긴다. 통째로 복사하지 않아서 큰 파일도 메모리를 안 먹는다.
     FULL_SCAN_MAX보다 크면 앞뒤 WINDOW만 보고 info["partial"] = True (부르는 쪽이 검토 필요로).
+    body_end(PE 본체 끝)가 FULL_SCAN_MAX 이하면 본체는 전부 + 덧붙은 데이터는 앞뒤만 보고 info["body_full"] = True.
     시간 초과(yara.TimeoutError)나 오류(yara.Error, OSError, MemoryError)는 부르는 쪽(scanner)으로 올린다.
     """
     with open(path, "rb") as f:
@@ -90,7 +91,14 @@ def match_file(rules, path, timeout=10, info=None):
                 info["partial"] = True
             view = memoryview(m)
             try:
-                found = _match(rules, view[:WINDOW], timeout) + _match(rules, view[size - WINDOW:], timeout)
+                if body_end and body_end <= FULL_SCAN_MAX:
+                    if info is not None:
+                        info["body_full"] = True
+                    found = (_match(rules, view[:body_end], timeout)
+                             + _match(rules, view[body_end:min(size, body_end + WINDOW)], timeout)
+                             + _match(rules, view[max(body_end, size - WINDOW):], timeout))
+                else:
+                    found = _match(rules, view[:WINDOW], timeout) + _match(rules, view[size - WINDOW:], timeout)
             finally:
                 view.release()
     seen, out = set(), []

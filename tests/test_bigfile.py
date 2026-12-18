@@ -129,7 +129,7 @@ def test_result_cache_skips_engines_on_second_scan(tmp_path, monkeypatch):
     f = tmp_path / "a.txt"
     f.write_text("hello", encoding="utf-8")
     calls = []
-    monkeypatch.setattr(scanner, "match_file", lambda rules, path, timeout=10, info=None: calls.append(1) or [])
+    monkeypatch.setattr(scanner, "match_file", lambda rules, path, timeout=10, info=None, body_end=None: calls.append(1) or [])
     cache = result_cache.ResultCache(tmp_path / "c.json", "v1")
     first = scanner.scan_file(f, set(), rules=object(), cache=cache)
     cache.save()
@@ -189,3 +189,66 @@ def test_cache_size_is_bounded(monkeypatch):
     for k in "abcde":
         c.put(k, {"verdict": "정상", "reasons": []})
     assert list(c.data) == ["c", "d", "e"]
+
+
+# ---------- 12/19 실측 반영: 본체만 ML은 약한 신호까지, 압축된 덧붙은 데이터는 부분 검사로 안 침 ----------
+@pytest.mark.parametrize("level", ["service", "suspicious"])
+def test_body_only_ml_is_weak_signal_only(level):
+    grade, reasons, signals = verdict.decide({"ml_level": level, "ml_body_only": 300 * 1024 * 1024})
+    assert grade == "정상" and reasons == [] and any("(본체만)" in s for s in signals)
+
+
+def test_whole_file_ml_still_decides():
+    assert verdict.decide({"ml_level": "service"})[0] == "악성"
+
+
+def test_looks_packed(tmp_path):
+    p = tmp_path / "d.bin"
+    p.write_bytes(os.urandom(200_000) + b"\0" * 200_000 + b"hello world " * 20_000)
+    with open(p, "rb") as f:
+        assert bigfile.looks_packed(f, 0, 200_000, block=4096)
+        assert not bigfile.looks_packed(f, 200_000, 200_000, block=4096)
+        assert not bigfile.looks_packed(f, 400_000, 240_000, block=4096)
+
+
+def test_yara_sees_whole_body_of_big_pe(tmp_path, monkeypatch):
+    from aidr import yara_scan
+    monkeypatch.setattr(yara_scan, "FULL_SCAN_MAX", 5000)
+    monkeypatch.setattr(yara_scan, "WINDOW", 100)
+    rule = tmp_path / "r.yar"
+    rule.write_text('rule Mid { meta: severity = "high" strings: $s = "BODY_MIDDLE" condition: $s }', encoding="utf-8")
+    rules = yara_scan.load_rules(rule)
+    t = tmp_path / "big.exe"
+    t.write_bytes(b"A" * 1000 + b"BODY_MIDDLE" + b"A" * 1000 + os.urandom(20_000))
+    info = {}
+    assert yara_scan.match_file(rules, t, info=info, body_end=2011) == [("Mid", "high")]
+    assert info == {"partial": True, "body_full": True}
+    info = {}
+    assert yara_scan.match_file(rules, t, info=info) == []   # 본체 끝을 모르면 앞뒤만 (가운데를 못 봄)
+
+
+def _big_pe(tmp_path, monkeypatch, tail):
+    from aidr import yara_scan
+    monkeypatch.setattr(scanner, "MAX_BYTES", 1000)
+    monkeypatch.setattr(yara_scan, "FULL_SCAN_MAX", 1000)
+    monkeypatch.setattr(yara_scan, "WINDOW", 100)
+    monkeypatch.setattr(bigfile, "BLOCK", 4096)
+    monkeypatch.setattr(bigfile, "BIG_REGION", 100_000)
+    data, _ = make_pe([(200, b"A")], tail=tail)
+    p = tmp_path / "setup.exe"
+    p.write_bytes(data)
+    rule = tmp_path / "r.yar"
+    rule.write_text("rule Never { condition: false }", encoding="utf-8")
+    from aidr.yara_scan import load_rules
+    return scanner.scan_file(p, set(), rules=load_rules(rule))
+
+
+def test_installer_with_packed_overlay_is_not_partial(tmp_path, monkeypatch):
+    r = _big_pe(tmp_path, monkeypatch, os.urandom(300_000))
+    assert r["verdict"] == "정상"
+    assert "YARA: 일치 0개 (본체 전체, 덧붙은 압축 데이터는 앞뒤만)" in r["checks"]
+
+
+def test_big_pe_with_empty_overlay_stays_partial(tmp_path, monkeypatch):
+    r = _big_pe(tmp_path, monkeypatch, b"\0" * 300_000)
+    assert r["verdict"] == "검토 필요" and any("YARA 부분 검사" in x for x in r["reasons"])

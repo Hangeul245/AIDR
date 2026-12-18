@@ -43,6 +43,10 @@ def decide(evidence):
             signals.append(f"YARA 규칙 일치: {name} ({severity})")
 
     level = evidence.get("ml_level")
+    if evidence.get("ml_body_only") and level in ("service", "suspicious"):
+        # 본체만 넣은 점수는 학습 때(파일 전체)와 모양이 달라 약한 신호까지만 (12/19 실측: 330MB 설치 파일이 0.1% 선 초과)
+        signals.append(f"ML 점수가 {ML_LEVEL_TEXT[level]} (본체만)")
+        level = None
     if level == "service":
         grade = raise_to(grade, "악성")
         reasons.append("ML 점수가 0.01% 선 초과")
@@ -87,7 +91,8 @@ def checks(evidence):
     skipped = "건너뜀 (해시 일치)" if evidence.get("hash_match") else None
 
     if "yara" in evidence:
-        out.append(f"YARA: 일치 {len(evidence['yara'])}개" + (" (앞뒤만 검사)" if evidence.get("yara_partial") else ""))
+        how = " (앞뒤만 검사)" if evidence.get("yara_partial") else " (본체 전체, 덧붙은 압축 데이터는 앞뒤만)" if evidence.get("yara_overlay_skipped") else ""
+        out.append(f"YARA: 일치 {len(evidence['yara'])}개" + how)
     elif evidence.get("yara_error"):
         out.append("YARA: 실패")
     else:

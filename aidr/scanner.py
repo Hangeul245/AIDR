@@ -51,16 +51,17 @@ def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None, cache=No
             result["cached"] = True
             return result
     if not evidence["hash_match"]:  # 확정 근거가 있으면 나머지 검사는 건너뛴다
+        big = _inspect_big(path) if result["file_type"] == "pe" and result["size"] > MAX_BYTES else None
         if rules is not None:
-            _collect_yara(evidence, path, rules)
+            _collect_yara(evidence, path, rules, big)
         if result["file_type"] != "pe":
             evidence["ml_not_run"] = "안 함 (PE 아님)"
         elif model is None:
             evidence["ml_not_run"] = "안 함 (모델 없음)"
         else:
             _collect_ml(evidence, path, model)
-        if result["file_type"] == "pe" and result["size"] > MAX_BYTES:
-            _collect_inflated(evidence, path)
+        if big and big["inflated"]:
+            evidence["inflated"] = big["inflated"]
         _collect_extract(evidence, path, result["file_type"])
 
     result["verdict"], result["reasons"], result["signals"] = decide(evidence)
@@ -72,16 +73,23 @@ def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None, cache=No
     return result
 
 
-def _collect_yara(evidence: dict, path: Path, rules) -> None:
-    """YARA 결과를 근거에 넣는다. 실패(시간 초과, 오류, 읽기 실패)는 yara_error."""
+def _collect_yara(evidence: dict, path: Path, rules, big=None) -> None:
+    """YARA 결과를 근거에 넣는다. 실패(시간 초과, 오류, 읽기 실패)는 yara_error.
+
+    큰 파일은 앞뒤만 봐서 yara_partial(검토 필요). 단, 큰 PE의 본체를 다 봤고 덧붙은 데이터가 압축 데이터면
+    가운데를 못 봐도 잃는 게 거의 없어서(압축 데이터 안에서는 문자열이 안 보임) yara_overlay_skipped로만 남긴다.
+    """
     info = {}
     try:
-        evidence["yara"] = match_file(rules, path, info=info)
+        evidence["yara"] = match_file(rules, path, info=info, body_end=big["body_end"] if big else None)
     except (yara.Error, OSError, MemoryError) as e:  # 시간 초과(TimeoutError)도 yara.Error에 포함된다
         evidence["yara_error"] = type(e).__name__
         return
     if info.get("partial"):
-        evidence["yara_partial"] = "앞뒤만 검사 (크기 초과)"
+        if info.get("body_full") and big and big["overlay_packed"]:
+            evidence["yara_overlay_skipped"] = True
+        else:
+            evidence["yara_partial"] = "앞뒤만 검사 (크기 초과)"
 
 def _collect_ml(evidence: dict, path: Path, model) -> None:
     """ML 단계를 근거에 넣는다. 32비트가 아니면 메모만 남기고, 실패는 ml_error."""
@@ -99,14 +107,12 @@ def _collect_ml(evidence: dict, path: Path, model) -> None:
     evidence["ml_level"] = level
 
 
-def _collect_inflated(evidence: dict, path: Path) -> None:
-    """64MB 넘는 PE: 큰 영역이 거의 비었으면(크기 부풀리기) inflated. 구조를 못 읽으면 아무것도 안 남긴다 (ML 쪽 실패가 따로 남음)."""
+def _inspect_big(path: Path):
+    """64MB 넘는 PE의 구조 (본체 끝, 부풀리기 흔적, 덧붙은 데이터가 압축 데이터인지). 못 읽으면 None (다른 검사의 실패가 따로 남음)."""
     try:
-        info = bigfile.inspect(path)
+        return bigfile.inspect(path)
     except OSError:
-        return
-    if info and info["inflated"]:
-        evidence["inflated"] = info["inflated"]
+        return None
 
 
 EXTRACT_TASKS = {"script": ("script", "스크립트"), "ole": ("macro", "매크로"), "zip": ("macro", "매크로")}
