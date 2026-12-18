@@ -193,3 +193,12 @@ def test_status_values_cannot_break_out(tmp_path):
                                                 status={"hashes": 1, "feed_updated": None, "rules": 1, "ml": True}))
     data_part = out.split("<script id=aidr-data type=application/json>")[1].split("</script>")[0]
     assert "<" not in data_part and json.loads(data_part)["alerts"][0]["root"] == "</script><b>"
+
+
+def test_engine_status_adds_extra_rule_files(tmp_path):
+    a = tmp_path / "a.yar"
+    a.write_text("rule A { condition: false }\nrule B { condition: false }\n", encoding="utf-8")
+    b = tmp_path / "forge.yar"
+    b.write_text("rule C { condition: false }\n", encoding="utf-8")
+    assert dashboard.engine_status([], [a, b, tmp_path / "없음.yar"], tmp_path)["rules"] == 3
+    assert dashboard.engine_status([], [tmp_path / "없음.yar"], tmp_path)["rules"] is None

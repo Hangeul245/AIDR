@@ -122,10 +122,13 @@ def engine_status(hash_paths, rules_path, models_path, feed_path=None):
             bad |= set(load_hash_list(p))
         except (OSError, ValueError):
             continue
-    try:
-        rules = len(RULE_LINE.findall(Path(rules_path).read_text(encoding="utf-8", errors="replace")))
-    except OSError:
-        rules = None
+    rules = None
+    for rp in ([rules_path] if isinstance(rules_path, (str, Path)) else rules_path):   # 저장소 규칙 + 저장소 밖 규칙(있으면)
+        try:
+            n = len(RULE_LINE.findall(Path(rp).read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+        rules = (rules or 0) + n
     feed = None
     if feed_path:
         try:

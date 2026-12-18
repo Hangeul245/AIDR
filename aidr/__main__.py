@@ -4,6 +4,7 @@ python -m aidr scan <폴더> [--hashes 목록 ...] [--rules 규칙] [--models �
 python -m aidr dashboard [--days 7] [--out 대시보드.html | --json | --build-ui ui/dist]   (검사 기록 대시보드)
 python -m aidr quarantine list | restore <격리 ID>
 python -m aidr update   (MalwareBazaar 해시 목록 갱신)
+python -m aidr rules-update   (YARA Forge core 규칙 받기, 저장소 밖 C:\airm\rules)
 python -m aidr features <폴더> --out 특징.jsonl [--limit N] [--label 0] [--recursive]   (PE 특징 추출 + 요약)
 python -m aidr isr [--llm] [--no-prepare] [--split all|dev|test] [--repeats N] [--by goal,variant] [--out 결과.json]   (인젝션 세트 ISR 측정)
 """
@@ -15,12 +16,14 @@ from pathlib import Path
 from aidr import feeds
 from aidr.hashes import load_hash_list
 from aidr.scanner import scan_folder
-from aidr.yara_scan import load_rules
+from aidr.yara_scan import count_rules, load_rules
 
 ROOT = Path(__file__).resolve().parent.parent
 # 기본: 저장소의 고정 목록(EICAR) + 저장소 바깥의 MalwareBazaar 누적 목록
 DEFAULT_HASHES = [ROOT / "hashes" / "known_bad.txt", feeds.DEFAULT_OUT]
 DEFAULT_RULES = ROOT / "rules" / "aidr.yar"
+DEFAULT_EXTRA_RULES = [Path(r"C:\airm\rules\yara-forge-core.yar")]  # 저장소 바깥 (rules-update로 받음)
+DEFAULT_RULES_CACHE = Path(r"C:\airm\cache\rules")  # 컴파일한 규칙
 DEFAULT_MODELS = Path(r"C:\airm\models")  # 저장소 바깥
 DEFAULT_LLM_CACHE = Path(r"C:\airm\cache\verdicts.json")  # 저장소 바깥
 DEFAULT_AUDIT_LOG = Path(r"C:\airm\cache\audit.jsonl")
@@ -50,6 +53,7 @@ def main(argv=None) -> int:
         help="악성 해시 목록. 여러 번 지정 가능 (지정 안 하면 기본 목록 + MalwareBazaar 목록)",
     )
     scan.add_argument("--rules", type=Path, default=DEFAULT_RULES)
+    scan.add_argument("--no-extra-rules", action="store_true", help="저장소 밖 규칙(YARA Forge)을 빼고 검사")
     scan.add_argument("--out", type=Path, help="결과 JSON 파일 경로 (없으면 화면에 출력)")
     scan.add_argument("--models", type=Path, default=DEFAULT_MODELS, help="ML 모델 폴더 (없으면 ML 생략)")
     scan.add_argument("--quarantine", action="store_true", help="악성 판정 파일을 격리")
@@ -70,6 +74,7 @@ def main(argv=None) -> int:
     q.add_argument("action", choices=["list", "restore"])
     q.add_argument("qid", nargs="?", help="restore할 격리 ID")
     sub.add_parser("update", help="MalwareBazaar 해시 목록 갱신")
+    sub.add_parser("rules-update", help="YARA Forge core 규칙 받기 (저장소 밖)")
 
     feat = sub.add_parser("features", help="폴더의 exe·dll에서 EMBER 형식 특징 추출")
     feat.add_argument("folder", type=Path)
@@ -90,6 +95,15 @@ def main(argv=None) -> int:
 
     if args.command == "update":
         feeds.main()
+        return 0
+    if args.command == "rules-update":
+        from aidr import rules_update
+        try:
+            n = rules_update.update()
+        except rules_update.UpdateError as e:
+            print(f"규칙 받기 실패, 기존 규칙 유지: {e}", file=sys.stderr)
+            return 1
+        print(f"YARA Forge core 규칙 {n}개 → {rules_update.DEFAULT_OUT}")
         return 0
     if args.command == "dashboard":
         return _dashboard(args)
@@ -130,7 +144,9 @@ def main(argv=None) -> int:
     bad = load_all_hashes(args.hashes or DEFAULT_HASHES)
     rules = None
     if args.rules.exists():
-        rules = load_rules(args.rules)
+        extra = [] if args.no_extra_rules else [p for p in DEFAULT_EXTRA_RULES if p.exists()]
+        rules = load_rules(args.rules, extra=extra, cache_dir=DEFAULT_RULES_CACHE)
+        print(f"YARA 규칙 {count_rules(rules)}개 (저장소 밖 규칙 파일 {len(extra)}개)", file=sys.stderr)
     else:
         print(f"YARA 규칙 파일 없음, YARA 검사 생략: {args.rules}", file=sys.stderr)
     model = None
@@ -171,7 +187,7 @@ def _dashboard(args):
     if args.build_ui:
         print(f"화면 파일 → {dashboard.build_ui(args.build_ui)}")
         return 0
-    status = dashboard.engine_status(DEFAULT_HASHES, DEFAULT_RULES, DEFAULT_MODELS, feeds.DEFAULT_OUT)
+    status = dashboard.engine_status(DEFAULT_HASHES, [DEFAULT_RULES, *DEFAULT_EXTRA_RULES], DEFAULT_MODELS, feeds.DEFAULT_OUT)
     data = dashboard.build(history.load(args.history), days=args.days, status=status)
     if args.json:
         print(json.dumps(data, ensure_ascii=False))

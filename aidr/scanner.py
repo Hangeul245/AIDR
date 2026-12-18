@@ -63,10 +63,14 @@ def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None) -> dict:
 
 def _collect_yara(evidence: dict, path: Path, rules) -> None:
     """YARA 결과를 근거에 넣는다. 실패(시간 초과, 오류, 읽기 실패)는 yara_error."""
+    info = {}
     try:
-        evidence["yara"] = match_file(rules, path)
-    except (yara.Error, OSError) as e:  # 시간 초과(TimeoutError)도 yara.Error에 포함된다
+        evidence["yara"] = match_file(rules, path, info=info)
+    except (yara.Error, OSError, MemoryError) as e:  # 시간 초과(TimeoutError)도 yara.Error에 포함된다
         evidence["yara_error"] = type(e).__name__
+        return
+    if info.get("partial"):
+        evidence["yara_partial"] = "앞뒤만 검사 (크기 초과)"
 
 def _collect_ml(evidence: dict, path: Path, model) -> None:
     """ML 단계를 근거에 넣는다. 32비트가 아니면 메모만 남기고, 실패는 ml_error."""
@@ -130,4 +134,4 @@ def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None, agent=
         "summary": summary,
         "llm": agent is not None,
         "results": results,
-    }
+    }

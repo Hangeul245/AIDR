@@ -103,7 +103,7 @@ def test_yara_read_failure_is_review(tmp_path, monkeypatch):
     f = tmp_path / "a.txt"
     f.write_text("x", encoding="utf-8")
 
-    def boom(rules, path, timeout=10):
+    def boom(rules, path, timeout=10, info=None):
         raise PermissionError("locked")
 
     monkeypatch.setattr(scanner, "match_file", boom)
@@ -174,3 +174,29 @@ def test_script_goes_through_real_worker(tmp_path):
     r = _one(tmp_path, "a.ps1", src.encode())
     assert r["verdict"] == "의심"
     assert set(r["signals"]) == {"스크립트: 다운로드", "스크립트: 코드 실행"}
+
+
+def test_partial_yara_is_review(tmp_path, monkeypatch):
+    f = tmp_path / "big.bin"
+    f.write_bytes(b"x")
+
+    def partial(rules, path, timeout=10, info=None):
+        info["partial"] = True
+        return []
+
+    monkeypatch.setattr(scanner, "match_file", partial)
+    r = scanner.scan_file(f, set(), rules=object())
+    assert r["verdict"] == "검토 필요"
+    assert any("YARA 부분 검사" in x for x in r["reasons"])
+    assert "YARA: 일치 0개 (앞뒤만 검사)" in r["checks"]
+
+
+def test_yara_memory_error_is_review_not_crash(tmp_path, monkeypatch):
+    f = tmp_path / "a.bin"
+    f.write_bytes(b"x")
+
+    def oom(rules, path, timeout=10, info=None):
+        raise MemoryError()
+
+    monkeypatch.setattr(scanner, "match_file", oom)
+    assert scanner.scan_file(f, set(), rules=object())["verdict"] == "검토 필요"

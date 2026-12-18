@@ -20,6 +20,7 @@ def decide(evidence):
       hash_match: bool
       yara: [(규칙 이름, 심각도), ...]
       yara_error: str
+      yara_partial: str            (큰 파일이라 앞뒤만 봄 → 못 본 곳이 있으니 검토 필요)
       ml_level: "service" | "suspicious" | "research" | None
       ml_error: str
       weak: [약한 신호 문장, ...]   (확장자 위장, 스크립트·매크로 신호 등 scanner가 모은 것)
@@ -49,7 +50,7 @@ def decide(evidence):
     elif level == "research":
         signals.append("ML 점수가 1% 선 초과")
 
-    for key, label in (("yara_error", "YARA 검사 실패"), ("ml_error", "ML 판정 실패"),
+    for key, label in (("yara_error", "YARA 검사 실패"), ("yara_partial", "YARA 부분 검사"), ("ml_error", "ML 판정 실패"),
                        ("extract_error", "스크립트·매크로 검사 실패")):
         if evidence.get(key):
             grade = raise_to(grade, "검토 필요")
@@ -76,7 +77,7 @@ def checks(evidence):
     skipped = "건너뜀 (해시 일치)" if evidence.get("hash_match") else None
 
     if "yara" in evidence:
-        out.append(f"YARA: 일치 {len(evidence['yara'])}개")
+        out.append(f"YARA: 일치 {len(evidence['yara'])}개" + (" (앞뒤만 검사)" if evidence.get("yara_partial") else ""))
     elif evidence.get("yara_error"):
         out.append("YARA: 실패")
     else:
@@ -103,4 +104,4 @@ def ml_level(score, levels):
     for name in ML_LEVELS:
         if score > levels[name]["threshold"]:
             return name
-    return None
+    return None
