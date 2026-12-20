@@ -1,6 +1,9 @@
 """명령줄 실행
 python -m aidr scan <폴더> [--hashes 목록 ...] [--rules 규칙] [--models 모델 폴더] [--quarantine] [--out 결과.json]
                        [--report 리포트.html] [--llm] [--quiet] [--no-history]   (--llm: 회색 지대만 로컬 LLM, 기본 꺼짐)
+python -m aidr watch [<폴더> ...] [--quarantine] [--no-extra-rules] [--decoys]   (새 파일 감시, 기본 Downloads, Ctrl+C로 끝)
+python -m aidr decoy plant <폴더>... | list | check | remove [<폴더>...] | forget <미끼 경로>...   (미끼 파일)
+python -m aidr review list | decided | decide <해시 앞자리> 정상|악성 | undo <해시 앞자리>   (검토 대기열)
 python -m aidr dashboard [--days 7] [--out 대시보드.html | --json | --build-ui ui/dist]   (검사 기록 대시보드)
 python -m aidr quarantine list | restore <격리 ID>
 python -m aidr update   (MalwareBazaar 해시 목록 갱신)
@@ -16,7 +19,7 @@ from pathlib import Path
 
 from aidr import feeds
 from aidr.hashes import load_hash_list
-from aidr.scanner import scan_folder
+from aidr.scanner import scan_file, scan_folder
 from aidr.yara_scan import count_rules, load_rules
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -69,6 +72,23 @@ def main(argv=None) -> int:
     scan.add_argument("--no-history", action="store_true", help="검사 기록(C:\\airm\\cache\\scans)에 남기지 않음")
     scan.add_argument("--history", type=Path, help=argparse.SUPPRESS)
 
+    watch = sub.add_parser("watch", help="폴더 감시: 새로 생기거나 바뀐 파일을 바로 검사 (Ctrl+C로 끝)")
+    watch.add_argument("folders", type=Path, nargs="*", help="감시할 폴더 (없으면 내 Downloads)")
+    watch.add_argument("--quarantine", action="store_true", help="악성 판정 파일을 격리")
+    watch.add_argument("--no-extra-rules", action="store_true", help="저장소 밖 규칙(YARA Forge)을 빼고 검사")
+    watch.add_argument("--decoys", action="store_true", help="미끼 파일을 깐 폴더도 감시하고, 시작할 때 미끼를 확인")
+    watch.set_defaults(hashes=None, rules=DEFAULT_RULES, models=DEFAULT_MODELS, no_cache=False)
+
+    dec = sub.add_parser("decoy", help="미끼 파일 깔기, 목록, 확인, 치우기, 목록에서 빼기")
+    dec.add_argument("action", choices=["plant", "list", "check", "remove", "forget"])
+    dec.add_argument("paths", type=Path, nargs="*",
+                     help="plant: 미끼를 깔 폴더, remove: 치울 폴더 (없으면 전부), forget: 목록에서 뺄 미끼 파일 (파일은 안 지움)")
+
+    rev = sub.add_parser("review", help="검토 대기열 보기, 관리자 판정")
+    rev.add_argument("action", choices=["list", "decided", "decide", "undo"])
+    rev.add_argument("prefix", nargs="?", help="해시 앞자리 (8자 이상)")
+    rev.add_argument("verdict", nargs="?", choices=["정상", "악성"])
+
     dash = sub.add_parser("dashboard", help="검사 기록 대시보드")
     dash.add_argument("--days", type=int, default=7)
     dash.add_argument("--out", type=Path, help="대시보드 HTML 파일 경로")
@@ -113,6 +133,12 @@ def main(argv=None) -> int:
         return 0
     if args.command == "dashboard":
         return _dashboard(args)
+    if args.command == "watch":
+        return _watch(args)
+    if args.command == "decoy":
+        return _decoy(args)
+    if args.command == "review":
+        return _review(args)
     if args.command == "quarantine":
         from aidr import quarantine
         if args.action == "list":
@@ -147,28 +173,9 @@ def main(argv=None) -> int:
         print(f"폴더가 아님: {args.folder}", file=sys.stderr)
         return 2
 
-    bad = load_all_hashes(args.hashes or DEFAULT_HASHES)
-    rules = None
-    extra = []
-    if args.rules.exists():
-        extra = [] if args.no_extra_rules else [p for p in DEFAULT_EXTRA_RULES if p.exists()]
-        rules = load_rules(args.rules, extra=extra, cache_dir=cache_dir() / "rules")
-        print(f"YARA 규칙 {count_rules(rules)}개 (저장소 밖 규칙 파일 {len(extra)}개)", file=sys.stderr)
-    else:
-        print(f"YARA 규칙 파일 없음, YARA 검사 생략: {args.rules}", file=sys.stderr)
-    model = None
-    if (args.models / "thresholds.json").exists():
-        from aidr.ml_score import Model
-        model = Model.load(args.models)  # 모델 해시가 다르면 여기서 멈춤 (ValueError)
-    else:
-        print(f"ML 모델 없음, ML 판정 생략: {args.models}", file=sys.stderr)
+    bad, rules, model, cache = _load_engines(args)
     agent = _make_agent() if args.llm else None
-    cache = None
-    if not args.no_cache:
-        from aidr import result_cache
-        ver = result_cache.version([args.rules, *extra] if rules else [], args.models if model else None)
-        cache = result_cache.ResultCache(cache_dir() / "scan_results.json", ver)
-    report = scan_folder(args.folder, bad, rules, model, agent, cache)
+    report = scan_folder(args.folder, bad, rules, model, agent, cache, _reviews())
     if cache is not None:
         print(f"결과 캐시 재사용: {report['cached']}개", file=sys.stderr)
     if args.quarantine:
@@ -193,6 +200,131 @@ def main(argv=None) -> int:
         say("요약:", report["summary"])
     else:
         say(text)
+    return 0
+
+
+def _load_engines(args):
+    """해시 목록, YARA 규칙, ML 모델, 결과 캐시를 부른다 (scan과 watch가 같이 쓴다)."""
+    bad = load_all_hashes(args.hashes or DEFAULT_HASHES)
+    rules = None
+    extra = []
+    if args.rules.exists():
+        extra = [] if args.no_extra_rules else [p for p in DEFAULT_EXTRA_RULES if p.exists()]
+        rules = load_rules(args.rules, extra=extra, cache_dir=cache_dir() / "rules")
+        print(f"YARA 규칙 {count_rules(rules)}개 (저장소 밖 규칙 파일 {len(extra)}개)", file=sys.stderr)
+    else:
+        print(f"YARA 규칙 파일 없음, YARA 검사 생략: {args.rules}", file=sys.stderr)
+    model = None
+    if (args.models / "thresholds.json").exists():
+        from aidr.ml_score import Model
+        model = Model.load(args.models)  # 모델 해시가 다르면 여기서 멈춤 (ValueError)
+    else:
+        print(f"ML 모델 없음, ML 판정 생략: {args.models}", file=sys.stderr)
+    cache = None
+    if not args.no_cache:
+        from aidr import result_cache
+        ver = result_cache.version([args.rules, *extra] if rules else [], args.models if model else None)
+        cache = result_cache.ResultCache(cache_dir() / "scan_results.json", ver)
+    return bad, rules, model, cache
+
+
+def _reviews():
+    from aidr.review import Reviews
+    return Reviews(cache_dir() / "review.json", cache_dir() / "audit.jsonl")
+
+
+def _review(args):
+    from aidr.review import ReviewError
+    if (args.action in ("decide", "undo") and not args.prefix) or (args.action == "decide") != bool(args.verdict):
+        print("사용법: review list | decided | decide <해시 앞자리> 정상|악성 | undo <해시 앞자리>", file=sys.stderr)
+        return 2
+    reviews = _reviews()
+
+    def mark(sha):
+        return "" if reviews.matches_log(sha) else " (로그와 안 맞음)"
+
+    try:
+        if args.action == "list":
+            for sha, i in reviews.waiting().items():
+                print(f"{sha[:12]} | {i['name']} | {i['grade']} | {i['count']}번 | {i['reasons'][0] if i['reasons'] else ''}{mark(sha)}")
+        elif args.action == "decided":
+            for sha, i in reviews.decided().items():
+                print(f"{sha[:12]} | {i['name']} | {i['decision']}{mark(sha)} | {i['decided_at']}")
+        elif args.action == "decide":
+            print(f"판정함: {reviews.decide(args.prefix, args.verdict)[:12]} → {args.verdict}")
+        else:
+            print(f"대기열로 되돌림: {reviews.undo(args.prefix)[:12]}")
+    except ReviewError as e:
+        print(f"검토 작업 실패: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _decoy(args):
+    from aidr import decoy
+    if args.action == "plant" and not (args.paths and all(f.is_dir() for f in args.paths)):
+        print("plant에는 있는 폴더가 필요함", file=sys.stderr)
+        return 2
+    if args.action == "forget" and not args.paths:
+        print("forget에는 미끼 파일 경로가 필요함", file=sys.stderr)
+        return 2
+    try:
+        decoys = decoy.Decoys(cache_dir() / "decoys.json")
+        if args.action == "plant":
+            planted, skipped = decoys.plant(args.paths)
+            print(f"미끼 만듦 {planted}개, 건너뜀 {skipped}개 (이미 있음)")
+        elif args.action == "remove":
+            removed, kept = decoys.remove(args.paths or None)
+            print(f"미끼 지움 {removed}개, 남김 {kept}개 (바뀌었거나 없어졌거나 지우지 못함)")
+        elif args.action == "forget":
+            for path, status in decoys.forget(args.paths):
+                if status is None:
+                    print(f"목록에 없음: {path}")
+                elif status == decoy.SAME:
+                    print(f"그대로인 미끼, 파일은 남음 (remove를 쓰세요): {path}", file=sys.stderr)
+                else:
+                    print(f"목록에서 뺌 ({status}): {path}")
+        elif args.action == "check":
+            for path, status in decoys.check():
+                print(status, path)
+        else:
+            for item in decoys.items.values():
+                print(item["created_at"], item["path"])
+    except decoy.DecoyError as e:
+        print(f"미끼 작업 실패: {e}", file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(f"미끼 작업 실패: {type(e).__name__}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _watch(args):
+    from aidr import decoy, watch
+    try:
+        decoys = decoy.Decoys(cache_dir() / "decoys.json")
+    except decoy.DecoyError as e:
+        print(f"감시 시작 실패: {e}", file=sys.stderr)
+        return 1
+    folders = args.folders or [Path.home() / "Downloads"]
+    for folder in folders:
+        if not folder.is_dir():
+            print(f"폴더가 아님: {folder}", file=sys.stderr)
+            return 2
+    if args.decoys:   # 폴더가 없어졌으면 시작할 때 확인에서 없어짐으로 알린다
+        folders += [f for f in decoys.folders() if f.is_dir() and f not in folders]
+    sys.stdout.reconfigure(errors="replace")   # 화면 인코딩에 없는 글자가 파일 이름에 있어도 감시가 안 멈추게
+    bad, rules, model, cache = _load_engines(args)
+    reviews = _reviews()
+    watcher = watch.Watcher(lambda path: scan_file(path, bad, rules, model, cache, reviews), cache_dir() / "watch.log", cache,
+                            args.quarantine, [*watch.OWN_DIRS, cache_dir()], decoys=decoys, review=reviews)
+    print(f"감시 시작: 폴더 {len(folders)}개 (Ctrl+C로 끝)", flush=True)
+    ok = watch.run(watcher, folders, args.decoys)
+    print(f"감시 끝: 검사 {sum(watcher.counts.values())}개, 버린 이벤트 {watcher.dropped}개")
+    print("요약:", watcher.counts)
+    if not ok:
+        print("감시가 끊김: 감시하던 폴더가 없어졌거나 읽을 수 없음", file=sys.stderr)
+        return 1
     return 0
 
 

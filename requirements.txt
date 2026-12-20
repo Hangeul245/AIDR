@@ -6,3 +6,4 @@ oscrypto @ git+https://github.com/wbond/oscrypto.git@76bfdcb7285d856c44f8d0fbafe
 lightgbm==4.7.0
 pydantic==2.13.5
 oletools==0.60.2
+watchdog==7.1.1

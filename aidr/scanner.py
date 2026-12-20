@@ -10,14 +10,17 @@ from aidr.filetype import extension_mismatch, identify
 from aidr.grades import ORDER
 from aidr.ml_score import MLError
 from aidr.pe_features import MAX_BYTES, FeatureError
+from aidr.review import UNCONFIRMED
 from aidr.verdict import checks, decide
 from aidr.yara_scan import match_file
 
-def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None, cache=None) -> dict:
+def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None, cache=None, review=None) -> dict:
     """파일 하나를 검사한다. 파일은 읽기만 하고 절대 실행하지 않는다.
 
     근거만 모으고 등급은 verdict.decide가 정한다.
     cache(result_cache.ResultCache)가 있으면 악성 해시 비교 뒤에 지난 결과를 찾아 쓰고, 새 결과는 저장한다.
+    review(review.Reviews)가 있으면 관리자 판정을 캐시보다 먼저 본다. 악성 판정은 바로 끝내고,
+    정상 판정은 끝까지 검사해서 악성(확정 근거)이 아닐 때만 쓴다 (위조된 판정이 덮을 수 있는 것을 줄이려고).
     """
     result = {
         "path": str(path),
@@ -44,12 +47,38 @@ def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None, cache=No
         evidence["weak"].append("확장자 위장 의심 (실행 파일인데 문서·이미지 확장자)")
 
     evidence["hash_match"] = result["sha256"] in bad_hashes
-    if not evidence["hash_match"] and cache is not None:
-        hit = cache.get(result["sha256"])
-        if hit:
-            result.update(hit)
-            result["cached"] = True
-            return result
+    decision = review.lookup(result["sha256"]) if review is not None else None
+    if decision == "악성" and not evidence["hash_match"]:
+        result["verdict"] = decision
+        result["reasons"] = [f"관리자 판정: {decision}"]
+        result["checks"] = checks({"hash_match": False})[:1] + result["reasons"]
+        return result
+    hit = cache.get(result["sha256"]) if cache is not None and not evidence["hash_match"] else None
+    if hit:
+        result.update(hit)
+        result["cached"] = True
+    else:
+        _inspect(result, evidence, path, rules, model)
+        if cache is not None and not evidence["hash_match"]:
+            cache.put(result["sha256"], result)
+    _apply_review(result, decision)   # 캐시에는 관리자 판정을 덮기 전 결과만 들어가야 해서 맨 뒤
+    return result
+
+
+def _apply_review(result: dict, decision) -> None:
+    """정상 판정을 검사 결과에 덮는다. reasons는 캐시와 같은 목록일 수 있어 새로 만든다."""
+    if decision == UNCONFIRMED:
+        result["reasons"] = result["reasons"] + ["관리자 판정 확인 실패"]
+    elif decision == "정상" and result["verdict"] == "악성":
+        result["reasons"] = result["reasons"] + ["관리자 판정(정상)과 다름"]
+    elif decision == "정상":
+        result["verdict"] = "정상"
+        result["reasons"] = ["관리자 판정: 정상"] + result["reasons"]
+        result["reviewed"] = True
+
+
+def _inspect(result: dict, evidence: dict, path: Path, rules, model) -> None:
+    """YARA·ML·추출 검사를 돌리고 등급을 정한다."""
     if not evidence["hash_match"]:  # 확정 근거가 있으면 나머지 검사는 건너뛴다
         big = _inspect_big(path) if result["file_type"] == "pe" and result["size"] > MAX_BYTES else None
         if rules is not None:
@@ -68,9 +97,6 @@ def scan_file(path: Path, bad_hashes: set[str], rules=None, model=None, cache=No
     result["checks"] = checks(evidence)
     if evidence.get("ml_skipped"):
         result["notes"] = ["ML 대상 아님 (32비트 아님)"]
-    if cache is not None and not evidence["hash_match"]:
-        cache.put(result["sha256"], result)
-    return result
 
 
 def _collect_yara(evidence: dict, path: Path, rules, big=None) -> None:
@@ -138,7 +164,7 @@ def _collect_extract(evidence: dict, path: Path, file_type: str) -> None:
     evidence["extract_signals"] = len(signals)
 
 
-def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None, agent=None, cache=None) -> dict:
+def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None, agent=None, cache=None, review=None) -> dict:
     """폴더 아래 모든 파일을 검사하고 요약과 함께 돌려준다. 바로가기(심볼릭 링크)는 따라가지 않는다.
 
     agent가 있으면(scan --llm) 회색 지대 파일만 AI 에이전트가 한 번 더 본다 (등급은 올리기만).
@@ -148,13 +174,15 @@ def scan_folder(root: Path, bad_hashes: set[str], rules=None, model=None, agent=
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
-        result = scan_file(path, bad_hashes, rules, model, cache)
+        result = scan_file(path, bad_hashes, rules, model, cache, review)
         if agent is not None and result["verdict"] is not None:
             agent.review(path, result)
         results.append(result)
 
     if cache is not None:
         cache.save()
+    if review is not None:
+        review.remember(results)
     summary = {grade: 0 for grade in ORDER}
     for r in results:
         summary[r["verdict"]] += 1

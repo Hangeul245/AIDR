@@ -1,7 +1,8 @@
 """회색 지대 파일만 AI 에이전트로 (5주차, ADR 0004). 기본 꺼짐: scan --llm일 때만.
 
 - 회색 지대: 스크립트 파일 중 Fast path가 의심이거나, 정상인데 약한 신호가 있는 것
-  (악성은 이미 확정, 검토 필요는 오류라 LLM이 보탤 것이 없음, 신호 없는 정상은 비용만 듦)
+  (악성은 이미 확정, 검토 필요는 오류라 LLM이 보탤 것이 없음, 신호 없는 정상은 비용만 듦,
+  관리자가 정상으로 판정한 것은 최종이라 다시 묻지 않음)
 - 문서·PE는 아직 안 보냄: 격리 LLM에 줄 글자가 없음 (매크로 원문은 작업 프로세스 밖으로 안 꺼냄)
 - 파일 내용은 격리 LLM에만, 앞 64KB만 읽고 그중 앞부분만 보냄. 결과에는 내용을 남기지 않음
 - 최종 등급은 judge(감독자)가 combine으로 정함 → AI는 올리기만, 실패하면 최소 검토 필요
@@ -15,7 +16,7 @@ MAX_READ = 64 * 1024
 
 
 def is_gray(result):
-    if result.get("file_type") not in GRAY_TYPES:
+    if result.get("file_type") not in GRAY_TYPES or result.get("reviewed"):
         return False
     return result.get("verdict") == "의심" or (result.get("verdict") == "정상" and bool(result.get("signals")))
 
