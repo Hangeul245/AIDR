@@ -5,13 +5,13 @@ import pytest
 
 from aidr import hashes, result_cache, review, scanner, watch
 from aidr.__main__ import cache_dir, main
-from aidr.audit_log import verify
+from aidr.audit_log import AuditLog, verify
 
 A, B = "a" * 64, "a" * 10 + "b" * 54
 
 
 def _reviews():
-    return review.Reviews(cache_dir() / "review.json", cache_dir() / "audit.jsonl")
+    return review.Reviews(cache_dir() / "review.json", cache_dir() / review.LOG_NAME)
 
 
 def _result(sha=A, verdict="검토 필요", path=str(Path("secret_folder") / "big.exe")):
@@ -19,7 +19,7 @@ def _result(sha=A, verdict="검토 필요", path=str(Path("secret_folder") / "bi
 
 
 def _log_rows():
-    return [json.loads(l) for l in (cache_dir() / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    return [json.loads(l) for l in (cache_dir() / review.LOG_NAME).read_text(encoding="utf-8").splitlines()]
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ def test_prefix_must_match_exactly_one():
             r.decide(bad, "정상")
     with pytest.raises(review.ReviewError):
         r.decide(A, "의심")
-    assert r.decided() == {} and not (cache_dir() / "audit.jsonl").exists()
+    assert r.decided() == {} and not (cache_dir() / review.LOG_NAME).exists()
     assert r.decide(B[:11].upper(), "악성") == B
     with pytest.raises(review.ReviewError):   # 이미 판정된 것은 대기 항목이 아님
         r.decide(B, "정상")
@@ -196,7 +196,7 @@ def test_edited_log_drops_normal_but_not_malicious():
     r.decide(A, "정상")
     r.decide("c" * 64, "악성")
     assert (r.lookup(A), r.lookup("c" * 64)) == ("정상", "악성")
-    log = cache_dir() / "audit.jsonl"
+    log = cache_dir() / review.LOG_NAME
     log.write_text(log.read_text(encoding="utf-8").replace("악성", "정상 "), encoding="utf-8")   # 다른 줄을 고쳐도
     assert (r.lookup(A), r.lookup("c" * 64)) == (review.UNCONFIRMED, "악성")
     log.write_bytes(b"\xff\xfe")
@@ -258,14 +258,14 @@ def test_decide_and_undo_are_logged_without_name():
     r.undo(A)
     assert [(x["event"], x["data"]) for x in _log_rows()] == [
         ("review_decide", {"sha256": A[:12], "verdict": "정상"}), ("review_undo", {"sha256": A[:12], "verdict": "정상"})]
-    assert verify(cache_dir() / "audit.jsonl") == (True, None)
+    assert verify(cache_dir() / review.LOG_NAME) == (True, None)
     assert list(r.waiting()) == [A]
 
 
 def test_no_log_means_no_decision():
     r = _reviews()
     r.remember([_result()])
-    (cache_dir() / "audit.jsonl").write_text("깨짐\n", encoding="utf-8")
+    (cache_dir() / review.LOG_NAME).write_text("깨짐\n", encoding="utf-8")
     with pytest.raises(review.ReviewError):
         r.decide(A, "정상")
     assert _reviews().lookup(A) is None
@@ -344,3 +344,13 @@ def test_cli_review(tmp_path, review_file, monkeypatch, capsys):
     assert f"{sha[:12]} | a.txt | 정상" in capsys.readouterr().out
     assert main(["review", "undo", sha[:12]]) == 0
     assert list(_reviews().waiting()) == [sha]
+
+
+def test_agent_log_does_not_break_decisions(review_file):
+    f, _ = review_file
+    r, sha = _decided(f)
+    agent_log = AuditLog(cache_dir() / "audit.jsonl")   # scan --llm이 쓰는 로그
+    for _ in range(3):
+        agent_log.write("before_llm", {"messages": 2, "chars": 100})
+    assert r.lookup(sha) == "정상"
+    assert verify(cache_dir() / review.LOG_NAME) == (True, None)

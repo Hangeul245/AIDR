@@ -229,8 +229,8 @@ def _load_engines(args):
 
 
 def _reviews():
-    from aidr.review import Reviews
-    return Reviews(cache_dir() / "review.json", cache_dir() / "audit.jsonl")
+    from aidr.review import LOG_NAME, Reviews
+    return Reviews(cache_dir() / "review.json", cache_dir() / LOG_NAME)
 
 
 def _review(args):

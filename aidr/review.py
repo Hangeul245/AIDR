@@ -3,6 +3,7 @@
 - 판정은 CLI(review decide)로만 한다. AI 쪽 코드는 이 모듈을 부르지 않는다
 - 파일 이름·등급·근거 문장만 저장한다 (경로·내용·점수 없음)
 - 판정과 되돌림은 해시 체인 로그에 먼저 남긴다. 기록하지 못하면 판정도 하지 않는다
+- 판정 로그는 에이전트 로그(audit.jsonl)와 따로 둔다 (같은 체인에 두 프로세스가 쓰면 깨짐)
 - 로그와 안 맞는 "정상" 판정은 쓰지 않는다 (review.json만 고친 위조). "악성"은 안 맞아도 쓴다 (로그를 망가뜨려 지우지 못하게)
 - watch가 켜진 동안 다른 창에서 판정할 수 있어서, 파일이 바뀌었으면 쓰기 전에 다시 읽는다
 """
@@ -19,6 +20,7 @@ DECISIONS = ("정상", "악성")
 UNCONFIRMED = "확인 실패"
 MIN_PREFIX = 8
 MAX_REASONS = 3
+LOG_NAME = "review_audit.jsonl"
 
 
 class ReviewError(Exception):
