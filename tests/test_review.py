@@ -348,9 +348,9 @@ def test_cli_review(tmp_path, review_file, monkeypatch, capsys):
 
 def test_agent_log_does_not_break_decisions(review_file):
     f, _ = review_file
+    agent_log = AuditLog(cache_dir() / "audit.jsonl")   # scan --llm이 판정보다 먼저 열어 둔 로그 (다른 프로세스)
     r, sha = _decided(f)
-    agent_log = AuditLog(cache_dir() / "audit.jsonl")   # scan --llm이 쓰는 로그
-    for _ in range(3):
+    for _ in range(3):   # 같은 파일이면 판정 줄을 모른 채 옛 끝에 이어 써서 체인이 깨진다
         agent_log.write("before_llm", {"messages": 2, "chars": 100})
     assert r.lookup(sha) == "정상"
     assert verify(cache_dir() / review.LOG_NAME) == (True, None)
