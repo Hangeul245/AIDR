@@ -1,7 +1,7 @@
 """명령줄 실행
 python -m aidr scan <폴더> [--hashes 목록 ...] [--rules 규칙] [--models 모델 폴더] [--quarantine] [--out 결과.json]
                        [--report 리포트.html] [--llm] [--quiet] [--no-history]   (--llm: 회색 지대만 로컬 LLM, 기본 꺼짐)
-python -m aidr watch [<폴더> ...] [--quarantine] [--no-extra-rules] [--decoys]   (새 파일 감시, 기본 Downloads, Ctrl+C로 끝)
+python -m aidr watch [<폴더> ...] [--quarantine] [--no-extra-rules] [--decoys] [--procs]   (새 파일 감시, 기본 Downloads, Ctrl+C로 끝)
 python -m aidr decoy plant <폴더>... | list | check | remove [<폴더>...] | forget <미끼 경로>...   (미끼 파일)
 python -m aidr review list | decided | decide <해시 앞자리> 정상|악성 | undo <해시 앞자리>   (검토 대기열)
 python -m aidr dashboard [--days 7] [--out 대시보드.html | --json | --build-ui ui/dist]   (검사 기록 대시보드)
@@ -77,6 +77,7 @@ def main(argv=None) -> int:
     watch.add_argument("--quarantine", action="store_true", help="악성 판정 파일을 격리")
     watch.add_argument("--no-extra-rules", action="store_true", help="저장소 밖 규칙(YARA Forge)을 빼고 검사")
     watch.add_argument("--decoys", action="store_true", help="미끼 파일을 깐 폴더도 감시하고, 시작할 때 미끼를 확인")
+    watch.add_argument("--procs", action="store_true", help="최근 시작한 프로세스를 미끼 알림에 붙임 (관리자 권한)")
     watch.set_defaults(hashes=None, rules=DEFAULT_RULES, models=DEFAULT_MODELS, no_cache=False)
 
     dec = sub.add_parser("decoy", help="미끼 파일 깔기, 목록, 확인, 치우기, 목록에서 빼기")
@@ -316,10 +317,23 @@ def _watch(args):
     sys.stdout.reconfigure(errors="replace")   # 화면 인코딩에 없는 글자가 파일 이름에 있어도 감시가 안 멈추게
     bad, rules, model, cache = _load_engines(args)
     reviews = _reviews()
+    procs = source = None
+    if args.procs:
+        from aidr import proc_watch
+        if proc_watch.is_admin():
+            procs = proc_watch.Recent()
+            source = proc_watch.EtwSource(procs)
+            source.start()
+        else:
+            print("프로세스 기록은 관리자 권한이 필요함, 없이 감시", file=sys.stderr)
     watcher = watch.Watcher(lambda path: scan_file(path, bad, rules, model, cache, reviews), cache_dir() / "watch.log", cache,
-                            args.quarantine, [*watch.OWN_DIRS, cache_dir()], decoys=decoys, review=reviews)
+                            args.quarantine, [*watch.OWN_DIRS, cache_dir()], decoys=decoys, review=reviews, procs=procs)
     print(f"감시 시작: 폴더 {len(folders)}개 (Ctrl+C로 끝)", flush=True)
-    ok = watch.run(watcher, folders, args.decoys)
+    try:
+        ok = watch.run(watcher, folders, args.decoys)
+    finally:
+        if source is not None:
+            source.stop()
     print(f"감시 끝: 검사 {sum(watcher.counts.values())}개, 버린 이벤트 {watcher.dropped}개")
     print("요약:", watcher.counts)
     if not ok:

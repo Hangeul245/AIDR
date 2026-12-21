@@ -244,3 +244,17 @@ def test_cli_decoy(folder, capsys):
     assert "지움 2개" in capsys.readouterr().out
     (cache_dir() / "decoys.json").write_text("깨짐", encoding="utf-8")
     assert main(["decoy", "check"]) == 1
+
+
+def test_decoy_alert_names_recent_processes(folder, decoys):
+    from aidr.proc_watch import ProcStart
+
+    class FakeRecent:
+        def since(self, seconds):
+            return [ProcStart(0.0, i, 0, f"p{i}.exe") for i in range(5)]
+
+    w = watch.Watcher(lambda p: {"verdict": "정상", "reasons": []}, cache_dir() / "watch.log",
+                      own_dirs=[], decoys=decoys, procs=FakeRecent())
+    _path(folder).write_bytes(b"encrypted")
+    w.on_file(_path(folder))
+    assert "최근 시작: p2.exe, p3.exe, p4.exe" in _log()

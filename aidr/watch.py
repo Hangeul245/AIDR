@@ -23,6 +23,7 @@ MAX_PENDING = 1000
 SAVE_SECONDS = 60
 POLL_SECONDS = 0.5
 DECOY_ALERT_SECONDS = 10
+PROC_WINDOW = 30   # 미끼가 바뀌기 전 몇 초 안에 시작한 프로세스를 후보로 볼지
 TEMP_SUFFIXES = {".crdownload", ".part", ".partial", ".tmp", ".download"}
 OWN_DIRS = [Path(r"C:\airm") / name for name in ("quarantine", "cache", "rules", "models", "feeds")]
 
@@ -41,7 +42,7 @@ class Watcher:
     """scan(path) → scan_file 결과. cache는 주기적으로 저장할 결과 캐시 (없어도 됨)."""
 
     def __init__(self, scan, log_path, cache=None, quarantine_malicious=False, own_dirs=None, clock=time.monotonic,
-                 decoys=None, review=None):
+                 decoys=None, review=None, procs=None):
         self.scan = scan
         self.log_path = Path(log_path)
         self.cache = cache
@@ -56,6 +57,7 @@ class Watcher:
         self.saved_at = clock()
         self.decoys = decoys
         self.review = review
+        self.procs = procs   # proc_watch.Recent (watch --procs), 판정에는 안 쓰고 알림에 후보로만
         self.alerted = {}   # 미끼 경로 → 마지막 알림 시각
         self.log_lock = threading.Lock()
 
@@ -95,7 +97,12 @@ class Watcher:
         now = self.clock()
         if now - self.alerted.get(path, float("-inf")) >= DECOY_ALERT_SECONDS:
             self.alerted[path] = now
-            self._log(f"{path.name} | 미끼 파일 {what}")
+            note = ""
+            if self.procs is not None:
+                names = [p.name for p in self.procs.since(PROC_WINDOW)][-3:]
+                if names:
+                    note = " | 최근 시작: " + ", ".join(names)
+            self._log(f"{path.name} | 미끼 파일 {what}{note}")
 
     def on_lost(self):
         """Windows 쪽 버퍼가 넘쳐 이벤트가 사라짐. 몇 개인지는 알 수 없어 1로 센다."""
