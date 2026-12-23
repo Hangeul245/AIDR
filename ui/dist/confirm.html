@@ -1,0 +1,28 @@
+<!DOCTYPE html><html lang=ko><head><meta charset=utf-8><title>AIDR 실행 확인</title><style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:#09090b;color:#e4e4e7;font:13px/1.5 system-ui,-apple-system,"Segoe UI","Malgun Gothic",sans-serif}
+.box{padding:22px 24px;display:flex;flex-direction:column;gap:14px;min-height:100vh}
+h1{font-size:16px;margin:0}.lead{color:#a1a1aa;margin:0}
+.file{border:1px solid #1f1f23;border-radius:10px;background:#0c0c0e;padding:12px 14px}
+.name{font-weight:600;font-size:15px;word-break:break-all}
+.grade{display:inline-block;margin-top:6px;padding:1px 8px;border-radius:9px;font-size:12px;background:#1f1f23}
+.grade.g0{background:#3b1113;color:#fca5a5}.grade.g1{background:#3a1d0b;color:#fdba74}
+ul{margin:8px 0 0;padding-left:18px;color:#a1a1aa}.hash{color:#52525b;font-size:11px;margin-top:6px}
+.note{color:#71717a;font-size:12px;margin:0}
+.btns{display:flex;gap:8px;justify-content:flex-end;margin-top:auto}
+button{border:0;border-radius:6px;padding:8px 16px;font:inherit;font-weight:600;cursor:pointer}
+#cancel{background:#e4e4e7;color:#09090b}#runonce{background:#18181b;color:#fca5a5;border:1px solid #3b1113}
+button:disabled{opacity:.45;cursor:default}.err{color:#fca5a5}
+</style></head><body><div class=box>
+<h1>실행을 막았습니다</h1>
+<p class=lead>이 파일은 위험할 수 있습니다. 실행하려면 [1회 실행]을 누르고 60초 안에 다시 실행하세요.</p>
+<div class=file>
+<div class=name id=name>불러오는 중…</div>
+<span class=grade id=grade hidden></span>
+<ul id=reasons></ul>
+<div class=hash id=hash></div>
+</div>
+<p class=note>영구 허용은 없습니다. 창을 닫으면 계속 막힙니다.</p>
+<p class=err id=msg hidden></p>
+<div class=btns><button id=runonce disabled>1회 실행</button><button id=cancel disabled>취소</button></div>
+</div><script src="confirm.js"></script></body></html>

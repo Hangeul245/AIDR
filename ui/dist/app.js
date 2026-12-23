@@ -335,6 +335,13 @@
   if (embedded) { render(JSON.parse(embedded.textContent)); return; }
   var tauri = window.__TAURI__ && window.__TAURI__.core;
   if (!tauri) { fail("데이터가 없습니다"); return; }
+  // --confirm <요청 ID>로 켜졌으면 확인 창으로 (실행 전 확인, 7주차)
+  tauri.invoke("confirm_id").then(function (id) {
+    if (id) location.replace("confirm.html?id=" + encodeURIComponent(id));
+    else start();
+  }, start);
+
+  function start() {
   $("scanbox").hidden = false;
   tauri.invoke("history").then(function (s) { render(JSON.parse(s)); }, function () { fail("검사 기록을 불러오지 못했습니다"); });
   $("go").addEventListener("click", function () {
@@ -347,4 +354,5 @@
       btn.disabled = false; btn.textContent = "검사 시작";
     });
   });
+  }
 })();

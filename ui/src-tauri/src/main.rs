@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use tauri::Manager;
+
 fn repo() -> PathBuf {
     std::env::var_os("AIDR_REPO").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\airm\AIDR"))
 }
@@ -56,9 +58,66 @@ async fn scan(folder: String, llm: bool) -> Result<String, String> {
     .map_err(|_| "작업이 중단됐습니다".to_string())?
 }
 
+// 실행 전 확인 창 (7주차). `aidr-ui --confirm <요청 ID>`로 켜지면 작은 확인 창이 된다.
+// - 요청 ID는 파이썬에서도 확인하지만, 파이썬에 넘기기 전에 여기서도 16자 소문자 hex만 받는다
+// - 답을 받으면 앱을 끈다 (창 닫기 권한을 화면에 따로 열지 않으려고)
+fn valid_id(id: &str) -> bool {
+    id.len() == 16 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+}
+
+fn confirm_arg() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let i = args.iter().position(|a| a == "--confirm")?;
+    let id = args.get(i + 1)?;
+    if valid_id(id) {
+        Some(id.clone())
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+fn confirm_id() -> Option<String> {
+    confirm_arg()
+}
+
+#[tauri::command]
+async fn confirm_show(id: String) -> Result<String, String> {
+    if !valid_id(&id) {
+        return Err("잘못된 요청입니다".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || run(&["confirm", "show", id.as_str()]))
+        .await
+        .map_err(|_| "작업이 중단됐습니다".to_string())?
+}
+
+#[tauri::command]
+async fn confirm_answer(app: tauri::AppHandle, id: String, choice: String) -> Result<(), String> {
+    if !valid_id(&id) || (choice != "cancel" && choice != "run_once") {
+        return Err("잘못된 요청입니다".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || run(&["confirm", "answer", id.as_str(), choice.as_str()]))
+        .await
+        .map_err(|_| "작업이 중단됐습니다".to_string())??;
+    app.exit(0);
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![history, scan])
+        .setup(|app| {
+            if confirm_arg().is_some() {
+                if let Some(w) = app.get_webview_window("main") {
+                    w.set_title("AIDR 실행 확인")?;
+                    w.set_min_size(None::<tauri::Size>)?;
+                    w.set_size(tauri::LogicalSize::new(520.0, 440.0))?;
+                    w.set_resizable(false)?;
+                    w.center()?;
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![history, scan, confirm_id, confirm_show, confirm_answer])
         .run(tauri::generate_context!())
         .expect("AIDR 화면을 시작하지 못했습니다");
 }
