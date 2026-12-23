@@ -89,7 +89,11 @@ def main(argv=None) -> int:
     rev.add_argument("action", choices=["list", "decided", "decide", "undo"])
     rev.add_argument("prefix", nargs="?", help="해시 앞자리 (8자 이상)")
     rev.add_argument("verdict", nargs="?", choices=["정상", "악성"])
-
+    conf = sub.add_parser("confirm", help="실행 전 확인 (확인 창이 부름)")
+    conf.add_argument("action", choices=["show", "answer", "try"])
+    conf.add_argument("target", help="show·answer: 요청 ID, try: 파일")
+    conf.add_argument("choice", nargs="?", choices=["cancel", "run_once"])
+    conf.set_defaults(hashes=None, rules=DEFAULT_RULES, models=DEFAULT_MODELS, no_cache=False, no_extra_rules=False)
     dash = sub.add_parser("dashboard", help="검사 기록 대시보드")
     dash.add_argument("--days", type=int, default=7)
     dash.add_argument("--out", type=Path, help="대시보드 HTML 파일 경로")
@@ -136,6 +140,8 @@ def main(argv=None) -> int:
         return _dashboard(args)
     if args.command == "watch":
         return _watch(args)
+    if args.command == "confirm":
+        return _confirm(args)
     if args.command == "decoy":
         return _decoy(args)
     if args.command == "review":
@@ -260,6 +266,36 @@ def _review(args):
         return 1
     return 0
 
+def _confirm(args):
+    from aidr import confirm
+    allow = confirm.AllowOnce(cache_dir() / "allow_once.json")
+    requests = confirm.Requests(cache_dir() / "confirm", cache_dir() / confirm.LOG_NAME, allow)
+    try:
+
+        if args.action == "show":
+            print(json.dumps(requests.show(args.target), ensure_ascii=False))
+        elif args.action == "answer":
+            if args.choice is None:
+                print("사용법: confirm answer <요청 ID> cancel|run_once", file=sys.stderr)
+                return 2
+            elif requests.answer(args.target, args.choice):
+                print("ok")
+        else:
+            path = Path(args.target)
+            if not path.is_file():
+                return 2
+            bad, rules, model, cache = _load_engines(args)
+            result = scan_file(path, bad, rules, model, cache)
+            if result["verdict"] in ("악성", "의심"):
+                print(requests.create(result))
+            else:
+                print("확인 필요 없음")
+
+    except confirm.ConfirmError as e:
+        print(f"확인 실패: {e}", file=sys.stderr)
+        return 1
+    return 0
+            
 
 def _decoy(args):
     from aidr import decoy
@@ -398,6 +434,9 @@ def _quarantine_malicious(report):
             r["quarantine_id"] = quarantine.quarantine(Path(r["path"]), quarantine.DEFAULT_DIR, reason="; ".join(r["reasons"]))
         except (quarantine.QuarantineError, OSError) as e:
             r["quarantine_error"] = str(e) or type(e).__name__
+
+
+
 
 if __name__ == "__main__":
     sys.exit(main())
