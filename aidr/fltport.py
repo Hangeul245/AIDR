@@ -3,6 +3,7 @@ from ctypes import Structure, byref, c_int32, c_uint32, c_uint64, c_ubyte, c_voi
 
 PORT_NAME = "\\ScannerPort"
 READ_SIZE = 1024
+SYNC_HANDLE = 1
 
 
 class MessageHeader(Structure):
@@ -21,6 +22,9 @@ class Reply(Structure):
 
 class ReplyMessage(Structure):
     _fields_ = [("header", ReplyHeader), ("reply", Reply)]
+
+
+REPLY_SIZE = sizeof(ReplyHeader) + sizeof(Reply)
 
 
 def contents(msg: Message) -> bytes:
@@ -57,14 +61,9 @@ class Port:
         f = self._flt.FilterGetMessage
         f.restype = ctypes.HRESULT
 
-        f.argtypes = [
-            wintypes.HANDLE,      
-            wintypes.DWORD,       
-            c_void_p,     
-            wintypes.DWORD   
-        ]
+        f.argtypes = [wintypes.HANDLE, c_void_p, wintypes.DWORD, c_void_p]
 
-        f = self._k32.FilterReplayMessage
+        f = self._flt.FilterReplyMessage
         f.restype = ctypes.HRESULT
 
         f.argtypes = [
@@ -78,7 +77,7 @@ class Port:
         f.argtypes = [wintypes.HANDLE]
 
         handle = wintypes.HANDLE()
-        self._flt.FilterConnectCommunicationPort(self._name, 0, None, 0, None, byref(handle))
+        self._flt.FilterConnectCommunicationPort(self._name, SYNC_HANDLE, None, 0, None, byref(handle))
         self._handle = handle
 
     def get(self) -> Message:
@@ -92,7 +91,7 @@ class Port:
         r.header.message_id = message_id
         r.reply.safe_to_open = int(safe)
 
-        self._flt.FilterReplyMessage(self._handle, byref(r), sizeof(ReplyMessage))
+        self._flt.FilterReplyMessage(self._handle, byref(r), REPLY_SIZE)
 
 
 
