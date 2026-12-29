@@ -2,7 +2,7 @@ import ctypes
 from ctypes import Structure, byref, c_int32, c_uint32, c_uint64, c_ubyte, c_void_p, sizeof
 
 PORT_NAME = "\\ScannerPort"
-READ_SIZE = 1024
+PATH_BYTES = 2048
 SYNC_HANDLE = 1
 
 
@@ -10,7 +10,8 @@ class MessageHeader(Structure):
     _fields_ = [("reply_length", c_uint32), ("message_id", c_uint64)]
 
 class Notification(Structure):
-    _fields_ = [("bytes_to_scan", c_int32), ("reserved", c_uint32), ("contents", c_ubyte * 1024)]
+    _fields_ = [("path_bytes", c_uint32), ("reserved", c_uint32), ("path", c_ubyte * PATH_BYTES)]
+
 class Message(Structure):
     _fields_ = [("header", MessageHeader), ("notification", Notification)]
 
@@ -27,12 +28,11 @@ class ReplyMessage(Structure):
 REPLY_SIZE = sizeof(ReplyHeader) + sizeof(Reply)
 
 
-def contents(msg: Message) -> bytes:
-    """bytes_to_scan과 READ_SIZE 중 작은 만큼만 잘라서 반환"""
-    n = min(msg.notification.bytes_to_scan, READ_SIZE)
-    return bytes(msg.notification.contents[:n])
-    
-    
+def path(msg: Message) -> str:
+    """드라이버가 보낸 경로(UTF-16). path_bytes와 PATH_BYTES 중 작은 만큼, 짝수 바이트로 잘라 디코딩"""
+    n = min(msg.notification.path_bytes, PATH_BYTES) & ~1
+    return bytes(msg.notification.path[:n]).decode("utf-16-le", errors="replace")
+
 
 class Port:
     def __init__(self, name: str = PORT_NAME): 

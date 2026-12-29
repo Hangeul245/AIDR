@@ -1,28 +1,34 @@
 from ctypes import sizeof
 
 from aidr.fltport import (
-    READ_SIZE, Message, MessageHeader, Notification, ReplyHeader, ReplyMessage, contents,
+    PATH_BYTES, REPLY_SIZE, Message, MessageHeader, Notification, ReplyHeader, ReplyMessage, path,
 )
+
+
+def _msg(raw: bytes, n: int) -> Message:
+    msg = Message()
+    msg.notification.path_bytes = n
+    msg.notification.path[:len(raw)] = raw
+    return msg
 
 
 def test_struct_sizes():
     assert sizeof(MessageHeader) == 16
-    assert sizeof(Notification) == 1032
-    assert sizeof(Message) == 1048
+    assert sizeof(Notification) == 2056
+    assert sizeof(Message) == 2072
     assert sizeof(ReplyHeader) == 16
     assert sizeof(ReplyMessage) == 24
+    assert REPLY_SIZE == 17
 
 
-def test_contents_uses_bytes_to_scan():
-    """bytes_to_scan=4, 앞 4칸에 b"abcd" → contents(msg) == b"abcd" """
-    msg = Message()
-    msg.notification.bytes_to_scan = 4
-    msg.notification.contents[:4] = b"abcd"
-    assert contents(msg) == b"abcd"
+def test_path_uses_path_bytes():
+    raw = "\\Device\\HarddiskVolume3\\한글\\a.exe".encode("utf-16-le")
+    assert path(_msg(raw + "zz".encode("utf-16-le"), len(raw))) == "\\Device\\HarddiskVolume3\\한글\\a.exe"
 
 
-def test_contents_clamps_to_read_size():
-    """bytes_to_scan=4096 → 결과 길이가 READ_SIZE(1024)"""
-    msg = Message()
-    msg.notification.bytes_to_scan = 4096
-    assert len(contents(msg)) == READ_SIZE
+def test_path_clamps_to_buffer():
+    assert len(path(_msg(b"", 999999))) == PATH_BYTES // 2
+
+
+def test_path_ignores_odd_byte():
+    assert path(_msg("ab".encode("utf-16-le") + b"c", 5)) == "ab"
