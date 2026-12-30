@@ -5,6 +5,7 @@ python -m aidr watch [<폴더> ...] [--quarantine] [--no-extra-rules] [--decoys]
 python -m aidr decoy plant <폴더>... | list | check | remove [<폴더>...] | forget <미끼 경로>...   (미끼 파일)
 python -m aidr review list | decided | decide <해시 앞자리> 정상|악성 | undo <해시 앞자리>   (검토 대기열)
 python -m aidr dashboard [--days 7] [--out 대시보드.html | --json | --build-ui ui/dist]   (검사 기록 대시보드)
+python -m aidr guard [--baseline] [--hashes 목록 ...] [--no-extra-rules]   (Minifilter 실행 검사, 관리자 권한, VM에서만)
 python -m aidr quarantine list | restore <격리 ID>
 python -m aidr update   (MalwareBazaar 해시 목록 갱신)
 python -m aidr rules-update   (YARA Forge core 규칙 받기, 저장소 밖 C:\airm\rules)
@@ -94,6 +95,11 @@ def main(argv=None) -> int:
     conf.add_argument("target", help="show·answer: 요청 ID, try: 파일")
     conf.add_argument("choice", nargs="?", choices=["cancel", "run_once"])
     conf.set_defaults(hashes=None, rules=DEFAULT_RULES, models=DEFAULT_MODELS, no_cache=False, no_extra_rules=False)
+    grd = sub.add_parser("guard", help="실행 시점 검사: Minifilter가 묻는 실행 파일에 허용/차단을 답함 (관리자, VM에서만)")
+    grd.add_argument("--baseline", action="store_true", help="설치 때 한 번: Windows 폴더 실행 파일의 공식 서명을 확인해 기준선을 만들고 끝냄")
+    grd.add_argument("--hashes", type=Path, action="append", help="악성 해시 목록. 여러 번 지정 가능")
+    grd.add_argument("--no-extra-rules", action="store_true", help="저장소 밖 규칙(YARA Forge)을 빼고 검사")
+    grd.set_defaults(rules=DEFAULT_RULES, models=DEFAULT_MODELS, no_cache=False)
     dash = sub.add_parser("dashboard", help="검사 기록 대시보드")
     dash.add_argument("--days", type=int, default=7)
     dash.add_argument("--out", type=Path, help="대시보드 HTML 파일 경로")
@@ -142,6 +148,8 @@ def main(argv=None) -> int:
         return _watch(args)
     if args.command == "confirm":
         return _confirm(args)
+    if args.command == "guard":
+        return _guard(args)
     if args.command == "decoy":
         return _decoy(args)
     if args.command == "review":
@@ -296,6 +304,78 @@ def _confirm(args):
         return 1
     return 0
             
+
+def _guard(args):
+    import threading
+    from aidr import baseline as bl, confirm, exec_guard, fltport, proc_watch, signer as sg
+    if not proc_watch.is_admin():
+        print("guard는 관리자 권한이 필요함", file=sys.stderr)
+        return 2
+    folder = cache_dir() / "baseline"
+    try:
+        signer = sg.Signer()
+    except OSError as e:
+        print(f"서명 확인 작업 프로세스 시작 실패 ({type(e).__name__})", file=sys.stderr)
+        return 1
+    try:
+        if args.baseline:
+            print("기준선 만드는 중 (C:\\Windows 실행 파일, 몇 분 걸림)", flush=True)
+            items, odd, roots = exec_guard.build_baseline(signer)
+            try:
+                bl.Baseline(folder).build(items)
+            except bl.BaselineError as e:
+                print(f"기준선 저장 실패: {e}", file=sys.stderr)
+                return 1
+            print(f"기준선: 공식 {len(items)}개, 공식 아님 {len(odd)}개")
+            for root, n in roots.most_common(5):
+                mark = "고정 목록에 있음" if root in sg.MS_ROOTS else "고정 목록에 없음, 확인 필요"
+                print(f"  Microsoft 서명 파일의 루트 {root}: {n}개 ({mark})")
+            for p, why in odd[:10]:
+                print(f"  공식 아님: {p} ({why})")
+            return 0
+        base = bl.Baseline(folder)
+        if not base.ok:
+            print("기준선이 없거나 기록과 안 맞음 → Windows 폴더도 실행마다 서명 확인 (guard --baseline으로 다시 만들기)", file=sys.stderr)
+        bad, rules, model, cache = _load_engines(args)
+        reviews = _reviews()
+
+        def scan(path):
+            return scan_file(path, bad, rules, model, cache, reviews)
+
+        allow = confirm.AllowOnce(cache_dir() / "allow_once.json")
+        requests = confirm.Requests(cache_dir() / "confirm", cache_dir() / confirm.LOG_NAME, allow)
+
+        def record(result):
+            if reviews.add(result):
+                reviews.save()
+            print(f"기록: {Path(result['path']).name} | {result['verdict']} | {result['reasons'][0] if result['reasons'] else ''}", flush=True)
+
+        def notify(req_id):
+            print(f"차단 → 확인 요청 {req_id}  (1회 실행: python -m aidr confirm answer {req_id} run_once)", flush=True)
+
+        port = fltport.Port()
+        try:
+            port.connect()
+        except OSError as e:
+            print(f"드라이버 포트 연결 실패 ({type(e).__name__}). fltmc load scanner를 했는지 확인", file=sys.stderr)
+            return 1
+        guard = exec_guard.Guard(port, scan, signer, base, allow, requests, exec_guard.drive_map(), notify, record)
+        worker = threading.Thread(target=guard.run, daemon=True)
+        worker.start()
+        print(f"실행 검사 시작, 기준선 {len(base.items)}개 (Ctrl+C로 끝)", flush=True)
+        try:
+            while worker.is_alive():
+                worker.join(1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            port.close()
+            if cache is not None:
+                cache.save()
+        print("실행 검사 끝")
+        return 0
+    finally:
+        signer.close()
 
 def _decoy(args):
     from aidr import decoy
