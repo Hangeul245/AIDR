@@ -23,7 +23,7 @@ class Signer:
 
     def check(self, p):
         self.calls.append(p)
-        sig = self.sigs[PureWindowsPath(str(p)).name.lower()]
+        sig = self.sigs.get(PureWindowsPath(str(p)).name.lower(), UNSIGNED)
         if isinstance(sig, Exception):
             raise sig
         return sig
@@ -79,10 +79,11 @@ def res(verdict, p="C:\\Users\\u\\a.exe"):
     return {"path": p, "verdict": verdict, "reasons": ["근거"], "sha256": sha(p)}
 
 
-def make(scan=None, sigs=None, baseline=None, allow=None, port=None):
+def make(scan=None, sigs=None, baseline=None, allow=None, port=None, own=(), known=None):
     rec, notes = [], []
     guard = g.Guard(port or Port(), scan or (lambda p: res("정상", str(p))), Signer(sigs or {}), baseline or Baseline(),
-                    allow or Allow(), Requests(), DEVICES, notes.append, rec.append, sha256=sha)
+                    allow or Allow(), Requests(), DEVICES, notes.append, rec.append, sha256=sha, own=own,
+                    known=known)
     return guard, rec, notes
 
 
@@ -208,3 +209,39 @@ def test_build_baseline_splits_official_and_odd(tmp_path):
     assert list(items) == ["sha-ok.exe"]
     assert [PureWindowsPath(p).name for p, _ in odd] == ["bad.EXE"] and odd[0][1] == "서명 없음"
     assert roots == {ROOT: 1}
+
+
+def test_own_python_is_allowed_without_scan():
+    def boom(p):
+        raise AssertionError("scanned")
+    guard, _, _ = make(scan=boom, own={"sha-python.exe"})
+    assert guard.judge("C:\\Users\\u\\AppData\\Local\\Programs\\Python\\python.exe") == (True, None)
+
+
+def test_other_python_still_scanned():
+    guard, _, _ = make(scan=lambda p: res("검토 필요", str(p)), own={"sha-other.exe"})
+    assert guard.judge("C:\\Users\\u\\python.exe")[0] is False
+
+
+def test_signed_new_exe_is_allowed_then_scanned_later():
+    import time
+    guard, rec, _ = make(scan=lambda p: res("악성", str(p)), sigs={"app.exe": OTHER})
+    assert guard.judge("C:\\Program Files\\App\\app.exe") == (True, None)
+    for _ in range(50):
+        if rec:
+            break
+        time.sleep(0.02)
+    assert rec and rec[0]["verdict"] == "악성"
+
+
+def test_known_bad_hash_blocks_even_if_signed():
+    guard, _, _ = make(sigs={"block_me.exe": MS}, known=lambda s, p: res("악성", p))
+    ok, result = guard.judge("C:\\dr\\block_me.exe")
+    assert ok is False and result["verdict"] == "악성" and guard.signer.calls == []
+
+
+def test_known_normal_skips_signature_and_scan():
+    def boom(p):
+        raise AssertionError("scanned")
+    guard, _, _ = make(scan=boom, known=lambda s, p: res("정상", p))
+    assert guard.judge("C:\\Users\\u\\a.exe")[0] is True and guard.signer.calls == []

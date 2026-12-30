@@ -3,7 +3,11 @@
 - Windows 폴더: 기준선(설치 때 공식 서명으로 확인한 해시)에 있으면 바로 허용.
   없으면 서명 확인. Microsoft 서명 + Microsoft 루트 지문이면 허용하고 기준선에 추가, 조금이라도 이상하면 차단 + 확인
 - 그 밖의 DLL: 서명이 유효하면 허용 (이번 실행 동안 기억), 서명이 없거나 이상하면 차단 + 확인 (DLL 끼워 넣기)
-- 그 밖의 실행 파일: 전체 검사. '검토 필요' 이상이면 차단 + 확인
+- 그 밖의 실행 파일: 이미 아는 해시(악성 해시 목록·관리자 판정·검사 캐시)면 그 결과대로.
+  처음 보는 파일은 서명이 유효하면 일단 허용하고 전체 검사는 뒤에서 (끝나서 막을 등급이면 기록, 캐시에 남아 다음 실행부터 차단).
+  서명이 없으면 그 자리에서 전체 검사. '검토 필요' 이상이면 차단 + 확인
+  (전체 검사는 처음엔 10초를 넘길 수 있어서, 서명 있는 프로그램까지 기다리게 하면 PC가 멈춘다)
+- AIDR 자신의 실행 파일(이 guard를 돌리는 python)은 시작할 때 잰 해시가 맞으면 허용 (자기 검사로 멈추지 않게)
 - 1회 실행 허용권이 있으면 허용. 검사·서명 확인 중 예외는 차단 (정상으로 빠지지 않게)
 - 드라이버는 Windows 폴더 아래 DLL은 묻지 않고, 10초 안에 답이 없으면 스스로 차단한다 (검토 필요)
 - Microsoft가 정식 서명한 도구의 악용(LOLBins)은 서명으로 못 거른다 → 행위 탐지(미끼 파일, ETW 프로세스 기록)가 맡는다
@@ -61,7 +65,7 @@ def suspect(p, sha256, verdict, reason) -> dict:
 
 class Guard:
     def __init__(self, port, scan, signer, baseline, allow, requests, devices, notify, record,
-                 sha256=hashes.sha256_file):
+                 sha256=hashes.sha256_file, own=(), known=None):
         self.port = port
         self.scan = scan
         self.signer = signer
@@ -74,6 +78,8 @@ class Guard:
         self.sha256 = sha256
         self._lock = threading.Lock()   # 캐시·검토·허용권·기준선 파일을 한 번에 하나만 쓴다
         self._ok_dlls = set()
+        self.own = set(own)
+        self.known = known      # (sha256, 경로) → 이미 아는 결과 또는 None
 
     def _windows(self, p):
         sha = self.sha256(Path(p))
@@ -102,6 +108,23 @@ class Guard:
             return None
         return suspect(p, sha, "검토 필요", "DLL " + problem(sig))
 
+    def _later(self, p):
+        """서명 있는 처음 보는 프로그램: 허용한 뒤 전체 검사. 막을 등급이면 기록 (결과는 캐시에 남아 다음 실행부터 known에 걸림)"""
+        def work():
+            try:
+                with self._lock:
+                    r = self.scan(Path(p))
+            except Exception:
+                return
+            if blocks(r):
+                self._record(r)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _record(self, result):
+        with self._lock:
+            self.record(result)
+
     def judge(self, p: str):
         """(허용?, 결과)"""
         try:
@@ -110,8 +133,16 @@ class Guard:
             elif p.lower().endswith(".dll"):
                 result = self._dll(p)
             else:
-                with self._lock:
-                    result = self.scan(Path(p))
+                sha = self.sha256(Path(p))
+                if sha in self.own:
+                    return True, None
+                result = self.known(sha, p) if self.known else None
+                if result is None:
+                    if self.signer.check(p)["status"] == "Valid":
+                        self._later(p)
+                        return True, None
+                    with self._lock:
+                        result = self.scan(Path(p))
                 if not blocks(result):
                     return True, result
             if result is None:

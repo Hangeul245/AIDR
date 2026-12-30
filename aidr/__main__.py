@@ -359,7 +359,18 @@ def _guard(args):
         except OSError as e:
             print(f"드라이버 포트 연결 실패 ({type(e).__name__}). fltmc load scanner를 했는지 확인", file=sys.stderr)
             return 1
-        guard = exec_guard.Guard(port, scan, signer, base, allow, requests, exec_guard.drive_map(), notify, record)
+        from aidr.hashes import sha256_file
+        own = {sha256_file(Path(x)) for x in {sys.executable, getattr(sys, "_base_executable", sys.executable)} if Path(x).is_file()}
+        def known(sha, path):
+            if sha in bad:
+                return {"path": path, "verdict": "악성", "reasons": ["악성 해시 목록과 일치"], "sha256": sha}
+            if reviews.lookup(sha) == "악성":
+                return {"path": path, "verdict": "악성", "reasons": ["관리자 판정: 악성"], "sha256": sha}
+            hit = cache.get(sha) if cache is not None else None
+            return dict(hit, path=path, sha256=sha) if hit else None
+
+        guard = exec_guard.Guard(port, scan, signer, base, allow, requests, exec_guard.drive_map(), notify, record,
+                                 own=own, known=known)
         worker = threading.Thread(target=guard.run, daemon=True)
         worker.start()
         print(f"실행 검사 시작, 기준선 {len(base.items)}개 (Ctrl+C로 끝)", flush=True)
@@ -372,8 +383,9 @@ def _guard(args):
             port.close()
             if cache is not None:
                 cache.save()
-        print("실행 검사 끝")
-        return 0
+        print("실행 검사 끝", flush=True)
+        signer.close()
+        os._exit(0)   # 뒤에서 돌던 검사 스레드를 기다리지 않고 끝낸다 (Ctrl+C가 안 먹는 것처럼 보이던 문제)
     finally:
         signer.close()
 
