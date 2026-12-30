@@ -258,3 +258,11 @@ def test_own_hashes_collects_exe_and_dll(tmp_path):
     for name in ("python.exe", "lib/x.dll", "lib/y.pyd", "a.txt"):
         (tmp_path / name).write_bytes(b"x")
     assert g.own_hashes([tmp_path], sha256=sha) == {"sha-python.exe", "sha-x.dll"}
+
+
+def test_run_ends_quietly_when_port_closes():
+    class Closing(Port):
+        def get(self):
+            raise OSError(995, "cancelled")
+    guard, _, _ = make(port=Closing())
+    assert guard.run() is None
