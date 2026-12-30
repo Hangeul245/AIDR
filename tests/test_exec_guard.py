@@ -245,3 +245,16 @@ def test_known_normal_skips_signature_and_scan():
         raise AssertionError("scanned")
     guard, _, _ = make(scan=boom, known=lambda s, p: res("정상", p))
     assert guard.judge("C:\\Users\\u\\a.exe")[0] is True and guard.signer.calls == []
+
+
+def test_own_unsigned_dll_is_allowed():
+    guard, _, _ = make(own={"sha-scipy_openblas.dll"})
+    assert guard.judge("C:\\airm\\AIDR\\.venv\\Lib\\site-packages\\scipy.libs\\scipy_openblas.dll") == (True, None)
+    assert guard.signer.calls == []
+
+
+def test_own_hashes_collects_exe_and_dll(tmp_path):
+    (tmp_path / "lib").mkdir()
+    for name in ("python.exe", "lib/x.dll", "lib/y.pyd", "a.txt"):
+        (tmp_path / name).write_bytes(b"x")
+    assert g.own_hashes([tmp_path], sha256=sha) == {"sha-python.exe", "sha-x.dll"}

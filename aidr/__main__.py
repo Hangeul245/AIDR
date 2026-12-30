@@ -361,6 +361,7 @@ def _guard(args):
             return 1
         from aidr.hashes import sha256_file
         own = {sha256_file(Path(x)) for x in {sys.executable, getattr(sys, "_base_executable", sys.executable)} if Path(x).is_file()}
+        own |= exec_guard.own_hashes({sys.prefix, sys.base_prefix})
         def known(sha, path):
             if sha in bad:
                 return {"path": path, "verdict": "악성", "reasons": ["악성 해시 목록과 일치"], "sha256": sha}

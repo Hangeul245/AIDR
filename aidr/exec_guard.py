@@ -7,7 +7,7 @@
   처음 보는 파일은 서명이 유효하면 일단 허용하고 전체 검사는 뒤에서 (끝나서 막을 등급이면 기록, 캐시에 남아 다음 실행부터 차단).
   서명이 없으면 그 자리에서 전체 검사. '검토 필요' 이상이면 차단 + 확인
   (전체 검사는 처음엔 10초를 넘길 수 있어서, 서명 있는 프로그램까지 기다리게 하면 PC가 멈춘다)
-- AIDR 자신의 실행 파일(이 guard를 돌리는 python)은 시작할 때 잰 해시가 맞으면 허용 (자기 검사로 멈추지 않게)
+- AIDR 자신의 실행 파일·DLL(이 guard를 돌리는 python과 그 패키지)은 시작할 때 잰 해시가 맞으면 허용 (자기 검사로 멈추지 않게)
 - 1회 실행 허용권이 있으면 허용. 검사·서명 확인 중 예외는 차단 (정상으로 빠지지 않게)
 - 드라이버는 Windows 폴더 아래 DLL은 묻지 않고, 10초 안에 답이 없으면 스스로 차단한다 (검토 필요)
 - Microsoft가 정식 서명한 도구의 악용(LOLBins)은 서명으로 못 거른다 → 행위 탐지(미끼 파일, ETW 프로세스 기록)가 맡는다
@@ -100,7 +100,7 @@ class Guard:
 
     def _dll(self, p):
         sha = self.sha256(Path(p))
-        if sha in self._ok_dlls:
+        if sha in self._ok_dlls or sha in self.own:
             return None
         sig = self.signer.check(p)
         if sig["status"] == "Valid":
@@ -178,7 +178,10 @@ class Guard:
 
     def run(self) -> None:
         while True:
-            msg = self.port.get()
+            try:
+                msg = self.port.get()
+            except OSError:   # 포트를 닫으면 기다리던 받기가 취소된다 = 끝
+                return
             threading.Thread(target=self.handle, args=(msg,), daemon=True).start()
 
 
@@ -202,3 +205,17 @@ def build_baseline(signer, folder="C:\\Windows", sha256=hashes.sha256_file):
             else:
                 odd.append((p, problem(sig)))
     return items, odd, roots
+
+
+def own_hashes(folders, sha256=hashes.sha256_file) -> set:
+    """AIDR이 쓰는 python 폴더들의 exe·dll 해시 (pip 패키지 DLL은 대개 서명이 없다)"""
+    found = set()
+    for folder in folders:
+        for root, _dirs, files in os.walk(folder):
+            for name in files:
+                if name.lower().endswith((".exe", ".dll")):
+                    try:
+                        found.add(sha256(Path(root) / name))
+                    except OSError:
+                        continue
+    return found
