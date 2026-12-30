@@ -3,7 +3,13 @@ from ctypes import Structure, byref, c_int32, c_uint32, c_uint64, c_ubyte, c_voi
 
 PORT_NAME = "\\ScannerPort"
 PATH_BYTES = 2048
-SYNC_HANDLE = 1
+ASYNC_HANDLE = 0       # 비동기 핸들: 받기를 기다리는 동안 다른 스레드가 답할 수 있게
+HR_IO_PENDING = -2147023899   # HRESULT_FROM_WIN32(ERROR_IO_PENDING) = 0x800703E5
+
+
+class Overlapped(Structure):
+    _fields_ = [("internal", ctypes.c_size_t), ("internal_high", ctypes.c_size_t),
+                ("offset", c_uint32), ("offset_high", c_uint32), ("event", c_void_p)]
 
 
 class MessageHeader(Structure):
@@ -59,7 +65,7 @@ class Port:
             ctypes.POINTER(wintypes.HANDLE), # hPort (byref(handle)로 넘기는 부분)
         ]
         f = self._flt.FilterGetMessage
-        f.restype = ctypes.HRESULT
+        f.restype = ctypes.c_long    # 비동기라 IO_PENDING을 직접 본다
 
         f.argtypes = [wintypes.HANDLE, c_void_p, wintypes.DWORD, c_void_p]
 
@@ -72,20 +78,47 @@ class Port:
             wintypes.DWORD   
         ]
 
+        f = self._k32.CreateEventW
+        f.restype = wintypes.HANDLE
+        f.argtypes = [c_void_p, wintypes.BOOL, wintypes.BOOL, c_void_p]
+
+        f = self._k32.GetOverlappedResult
+        f.restype = wintypes.BOOL
+        f.argtypes = [wintypes.HANDLE, c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL]
+
+        f = self._k32.CancelIoEx
+        f.restype = wintypes.BOOL
+        f.argtypes = [wintypes.HANDLE, c_void_p]
+
         f = self._k32.CloseHandle
         f.restype = wintypes.BOOL
         f.argtypes = [wintypes.HANDLE]
 
         handle = wintypes.HANDLE()
-        self._flt.FilterConnectCommunicationPort(self._name, SYNC_HANDLE, None, 0, None, byref(handle))
+        self._flt.FilterConnectCommunicationPort(self._name, ASYNC_HANDLE, None, 0, None, byref(handle))
         self._handle = handle
 
     def get(self) -> Message:
-        """FilterGetMessage 올 때까지 대기"""
+        """메시지가 올 때까지 기다린다. 동기 핸들은 받기를 기다리는 동안 같은 핸들의 답장까지 줄 세워서
+        (답이 10초를 넘겨 드라이버가 차단함) 비동기로 받고 이벤트로 기다린다."""
+        from ctypes import wintypes
         msg = Message()
-        self._flt.FilterGetMessage(self._handle, byref(msg), sizeof(Message), None)
-        return msg
-    
+        ov = Overlapped()
+        ov.event = self._k32.CreateEventW(None, True, False, None)
+        if not ov.event:
+            raise ctypes.WinError()
+        try:
+            hr = self._flt.FilterGetMessage(self._handle, byref(msg), sizeof(Message), byref(ov))
+            if hr == HR_IO_PENDING:
+                n = wintypes.DWORD()
+                if not self._k32.GetOverlappedResult(self._handle, byref(ov), byref(n), True):
+                    raise ctypes.WinError()
+            elif hr != 0:
+                raise OSError(f"FilterGetMessage 실패 0x{hr & 0xFFFFFFFF:08X}")
+            return msg
+        finally:
+            self._k32.CloseHandle(ov.event)
+
     def reply(self, message_id: int, safe: bool) -> None:
         r = ReplyMessage()
         r.header.message_id = message_id
@@ -96,8 +129,8 @@ class Port:
 
 
     def close(self) -> None:
-
         if self._handle is None:
             return
+        self._k32.CancelIoEx(self._handle, None)   # 기다리던 받기를 끝낸다
         self._k32.CloseHandle(self._handle)
         self._handle = None
