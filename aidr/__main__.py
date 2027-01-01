@@ -53,7 +53,17 @@ def load_all_hashes(paths):
     return bad
 
 
+def _utf8_output():
+    """출력을 항상 UTF-8로. 영어 Windows(cp1252)에서 출력을 파일·파이프로 보내면 한글에서 죽었다 (1/1 VM 설치 시험)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def main(argv=None) -> int:
+    _utf8_output()
     parser = argparse.ArgumentParser(prog="aidr")
     sub = parser.add_subparsers(dest="command", required=True)
 

@@ -53,9 +53,30 @@ fn run(args: &[&str]) -> Result<String, String> {
             let clean: String = line.chars().filter(|c| !c.is_control()).take(200).collect();
             return Err(clean);
         }
-        return Err("파이썬 작업이 실패했습니다".to_string());
+        log_error(args, &err);
+        return Err("파이썬 작업이 실패했습니다 (자세한 내용: C:\\airm\\cache\\app_error.log)".to_string());
     }
     String::from_utf8(out.stdout).map_err(|_| "결과를 읽지 못했습니다".to_string())
+}
+
+// 파이썬 오류는 화면에 넘기지 않고(공격자 문자열이 섞일 수 있음) 로그 파일에만 남긴다. 마지막 40줄, 제어 문자 제거
+fn log_error(args: &[&str], stderr: &str) {
+    use std::io::Write;
+    let dir = std::env::var_os("AIDR_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\airm\cache"));
+    let _ = std::fs::create_dir_all(&dir);
+    let lines: Vec<&str> = stderr.lines().collect();
+    let tail = &lines[lines.len().saturating_sub(40)..];
+    let clean = |s: &str| s.chars().filter(|c| !c.is_control() || *c == '\t').collect::<String>();
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("app_error.log")) {
+        let when = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "--- {} aidr {}", when, clean(args.first().copied().unwrap_or("")));
+        for l in tail {
+            let _ = writeln!(f, "{}", clean(*l));
+        }
+    }
 }
 
 fn days_arg(days: u32) -> String {

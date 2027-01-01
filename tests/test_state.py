@@ -38,3 +38,14 @@ def test_quarantine_add_then_restore_from_cli(tmp_path, monkeypatch, capsys):
 def test_quarantine_add_missing_file_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(quarantine, "DEFAULT_DIR", tmp_path / "q")
     assert main(["quarantine", "add", str(tmp_path / "none.exe")]) == 1
+
+
+def test_output_survives_non_utf8_console(monkeypatch):
+    import io
+    import sys
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    assert main(["state"]) == 0
+    sys.stdout.flush()
+    data = json.loads(raw.getvalue().decode("utf-8"))
+    assert "dashboard" in data

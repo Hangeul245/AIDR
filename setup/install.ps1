@@ -5,14 +5,28 @@
 param([Parameter(Mandatory = $true)][string]$App)
 
 $ErrorActionPreference = "Continue"   # pip 경고(stderr)에 멈추지 않게. 실패는 종료 코드로 본다
+$env:PYTHONIOENCODING = "utf-8"       # 영어 Windows에서도 파이썬 출력이 UTF-8
 $Airm = "C:\airm"
 New-Item -ItemType Directory -Force -Path "$Airm\cache", "$Airm\quarantine", "$Airm\models", "$Airm\rules", "$Airm\feeds" | Out-Null
 $Log = "$Airm\cache\setup.log"
+# 설치 화면(NSIS)은 명령 출력의 한글을 못 읽어서(?로 깨짐) 진행 내용을 UTF-16 파일에 따로 쓰고, 끝난 뒤 설치 화면이 읽어 보여 준다
+$Progress = "$Airm\cache\setup_progress.txt"
+$Utf16 = New-Object System.Text.UnicodeEncoding($false, $false)
+[IO.File]::WriteAllText($Progress, "", $Utf16)
 
 function Say($text) {
     $line = "{0} {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $text
     Write-Output $text
     Add-Content -Path $Log -Value $line -Encoding UTF8
+    [IO.File]::AppendAllText($Progress, $text + "`r`n", $Utf16)
+}
+
+# 외부 명령의 출력을 로그(UTF-8)에 붙인다. PowerShell 5.1의 >> 는 UTF-16으로 써서 UTF-8 로그가 섞이므로 쓰지 않는다
+function Run-Logged([string]$exe, [string[]]$argv) {
+    $out = & $exe @argv 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    if ($out.Trim()) { Add-Content -Path $Log -Value $out.TrimEnd() -Encoding UTF8 }
+    return $code
 }
 
 function Fail($code, $text) {
@@ -74,15 +88,19 @@ $Venv = "$App\.venv"
 $VPy = "$Venv\Scripts\python.exe"
 if (-not (Test-Path $VPy)) {
     Say "3/6 가상 환경 만들기"
-    & $Python -m venv $Venv
-    if ($LASTEXITCODE -ne 0) { Fail 13 "가상 환경을 만들지 못함" }
+    if ((Run-Logged $Python @("-m", "venv", $Venv)) -ne 0) { Fail 13 "가상 환경을 만들지 못함" }
 } else { Say "3/6 가상 환경: 있음" }
 Say "  패키지 설치 (설치 파일에 든 것만 씀)"
 $pipArgs = @("-m", "pip", "install", "--disable-pip-version-check", "--no-input")
-if (Test-Path "$App\wheels") { $pipArgs += @("--no-index", "--find-links", "$App\wheels") }
-$pipArgs += @("-r", "$App\requirements.txt")
-& $VPy @pipArgs *>> $Log
-if ($LASTEXITCODE -ne 0) { Fail 14 "패키지 설치 실패 (자세한 내용은 로그)" }
+$wheels = @(Get-ChildItem -Path "$App\wheels" -Filter *.whl -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+if ($wheels.Count -gt 0) {
+    # requirements.txt의 git 주소 패키지(thrember 등)는 pip가 wheel 폴더를 무시하고 git에서 빌드하려 한다.
+    # 그래서 설치 파일에 든 wheel 파일을 직접 설치한다 (인터넷·git·빌드 도구 필요 없음)
+    $pipArgs += @("--no-index", "--find-links", "$App\wheels") + $wheels
+} else {
+    $pipArgs += @("-r", "$App\requirements.txt")
+}
+if ((Run-Logged $VPy $pipArgs) -ne 0) { Fail 14 "패키지 설치 실패 (자세한 내용은 로그)" }
 
 # 4. 모델
 if (Test-Path "$App\models") {
@@ -103,9 +121,10 @@ Say "5/6 결과 폴더: $Airm (검사 기록, 격리함, 캐시)"
 
 # 6. 실제로 한 번 실행
 Push-Location $App
-& $VPy -m aidr state *> $null
+$out = & $VPy -m aidr state 2>&1 | Out-String   # 성공하면 화면 JSON, 실패하면 파이썬 오류
 $code = $LASTEXITCODE
 Pop-Location
+if ($code -ne 0) { Add-Content -Path $Log -Value $out.TrimEnd() -Encoding UTF8 }
 if ($code -ne 0) { Fail 16 "AIDR 실행 확인 실패" }
 Say "6/6 실행 확인: 됨. 준비 끝"
 exit 0
