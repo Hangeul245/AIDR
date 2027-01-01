@@ -323,3 +323,11 @@ def test_run_gives_up_after_max_failures():
     guard = g.Guard(Broken(), None, Signer({}), Baseline(), Allow(), Requests(), DEVICES, print, print, sha256=sha, warn=warns.append)
     assert guard.run(retry_wait=0, max_failures=3) is None
     assert len(warns) == 3 and "0x80070057" in warns[-1]
+
+
+def test_late_allow_is_reported_not_silent():
+    warns = []
+    guard = g.Guard(Port(fail=True), None, Signer({}), Baseline(["sha-cmd.exe"]), Allow(), Requests(), DEVICES, print, print,
+                    sha256=sha, warn=warns.append)
+    guard.handle(msg("\\Device\\HarddiskVolume3\\Windows\\System32\\cmd.exe"))
+    assert warns == ["시간 초과로 차단됨: cmd.exe"]

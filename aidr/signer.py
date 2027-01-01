@@ -20,17 +20,25 @@ MS_SIGNER = "O=Microsoft Corporation"
 
 PS_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
+$pk = $null
 Add-Type -AssemblyName System.Security
 $enc = New-Object System.Text.UTF8Encoding $false
 $in = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $enc)
 $out = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), $enc)
 $out.AutoFlush = $true
 while ($null -ne ($line = $in.ReadLine())) {
+  if ($line -eq 'APPXLOAD') {
+    $c = -1
+    try { $pk = @{}; foreach ($x in (Get-AppxPackage -AllUsers)) { if ($x.InstallLocation) { $pk[$x.InstallLocation.ToLower()] = $x } }; $c = $pk.Count } catch { }
+    $out.WriteLine((@{count = $c} | ConvertTo-Json -Compress))
+    continue
+  }
   if ($line.StartsWith('APPX|')) {
     $a = @{status = 'Error'; kind = ''; signer = ''; root = ''; bm = 'no'}
     try {
       $root = $line.Substring(5)
-      $p = Get-AppxPackage -AllUsers | Where-Object { $_.InstallLocation -eq $root } | Select-Object -First 1
+      if ($null -eq $pk) { $pk = @{}; foreach ($x in (Get-AppxPackage -AllUsers)) { if ($x.InstallLocation) { $pk[$x.InstallLocation.ToLower()] = $x } } }
+      $p = $pk[$root.ToLower()]
       if ($p) { $a.status = [string]$p.Status; $a.kind = [string]$p.SignatureKind } else { $a.status = 'NotFound' }
       $sig = [IO.File]::ReadAllBytes((Join-Path $root 'AppxSignature.p7x'))
       if ($sig.Length -gt 4 -and [Text.Encoding]::ASCII.GetString($sig, 0, 4) -eq 'PKCX') {
@@ -123,6 +131,19 @@ class Signer:
             return _clean(json.loads(reply))
         except (ValueError, AttributeError):
             raise SignerError("서명 확인 응답을 읽지 못함") from None
+
+    def warm_packages(self) -> int:
+        """설치된 Store 앱 패키지 목록을 한 번 읽어 둔다 (guard 시작 때, 포트 연결 전). 읽은 개수, 실패면 -1"""
+        with self._lock:
+            if self._proc.poll() is not None:
+                raise SignerError("서명 확인 작업 프로세스가 끝남")
+            self._proc.stdin.write("APPXLOAD\n")
+            self._proc.stdin.flush()
+            reply = self._proc.stdout.readline()
+        try:
+            return int(json.loads(reply).get("count", -1))
+        except (ValueError, AttributeError, TypeError):
+            return -1
 
     def package(self, root) -> dict:
         """Store 앱 패키지: 상태(Status), 서명 종류, 패키지 서명(p7x) 서명자·루트 지문, 블록 해시 목록이 서명과 맞는지(bm)"""

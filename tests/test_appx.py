@@ -91,3 +91,15 @@ def test_problem_caches_package_status(tmp_path, monkeypatch):
     appx.problem(f, s, cache)
     appx.problem(f, s, cache)
     assert s.calls == 1
+
+
+def test_problem_reads_blockmap_once_per_package(tmp_path, monkeypatch):
+    root, f = make(tmp_path)
+    monkeypatch.setattr(appx, "package_root", lambda p: root)
+    reads = []
+    real = appx.read_blockmap
+    monkeypatch.setattr(appx, "read_blockmap", lambda r: reads.append(r) or real(r))
+    cache = {}
+    assert appx.problem(f, Signer(), cache) is None
+    assert appx.problem(f, Signer(), cache) is None
+    assert reads == [root]

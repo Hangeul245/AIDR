@@ -187,6 +187,8 @@ class Guard:
         try:
             self.port.reply(msg.header.message_id, ok)
         except OSError:
+            if result is None:   # 허용하려던 답이 늦었다 → 조용히 막히지 않게 알린다
+                self.warn(f"시간 초과로 차단됨: {p.rsplit(chr(92), 1)[-1]}")
             if result is not None:   # 드라이버가 이미 시간 초과로 막았다 → 검토 필요로 확인 요청
                 verdict = result["verdict"] if blocks(result) else BLOCK_FROM
                 self._request(dict(result, verdict=verdict, reasons=[TIMEOUT_REASON, *result["reasons"]]))

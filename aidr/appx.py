@@ -31,9 +31,8 @@ def package_root(p: str) -> str | None:
     return p[:len(WINDOWSAPPS)] + rest.split("\\", 1)[0]
 
 
-def blockmap_problem(path: str, root: str) -> str | None:
-    """파일이 패키지 블록 해시 목록과 같으면 None, 아니면 이유"""
-    rel = path[len(root) + 1:].replace("/", "\\").lower()
+def read_blockmap(root: str):
+    """{소문자 상대 경로: (크기, [블록 해시])}, 못 읽으면 이유 문자열"""
     try:
         bm = ET.parse(Path(root) / "AppxBlockMap.xml").getroot()
     except (OSError, ET.ParseError):
@@ -41,20 +40,33 @@ def blockmap_problem(path: str, root: str) -> str | None:
     if bm.get("HashMethod") != SHA256:
         return "모르는 해시 방식"
     ns = bm.tag.split("}")[0] + "}" if bm.tag.startswith("{") else ""
-    entry = next((f for f in bm.iter(ns + "File") if f.get("Name", "").lower() == rel), None)
+    files = {}
+    for f in bm.iter(ns + "File"):
+        try:
+            files[f.get("Name", "").lower()] = (int(f.get("Size", "-1")), [b.get("Hash", "") for b in f.iter(ns + "Block")])
+        except ValueError:
+            continue
+    return files
+
+
+def blockmap_problem(path: str, root: str, blockmap=None) -> str | None:
+    """파일이 패키지 블록 해시 목록과 같으면 None, 아니면 이유. blockmap은 read_blockmap 결과(없으면 읽음)"""
+    files = read_blockmap(root) if blockmap is None else blockmap
+    if isinstance(files, str):
+        return files
+    entry = files.get(path[len(root) + 1:].replace("/", "\\").lower())
     if entry is None:
         return "블록 해시 목록에 없는 파일"
-    blocks = [b.get("Hash", "") for b in entry.iter(ns + "Block")]
+    size, blocks = entry
+    total = n = 0
     try:
-        size = int(entry.get("Size", "-1"))
-        total = n = 0
         with open(path, "rb") as f:
             while chunk := f.read(BLOCK):
                 if n >= len(blocks) or base64.b64encode(hashlib.sha256(chunk).digest()).decode() != blocks[n]:
                     return "파일이 블록 해시 목록과 다름"
                 total += len(chunk)
                 n += 1
-    except (OSError, ValueError):
+    except OSError:
         return "파일을 못 읽음"
     if n != len(blocks) or total != size:
         return "파일이 블록 해시 목록과 다름"
@@ -66,7 +78,10 @@ def problem(path: str, signer, packages: dict) -> str | None:
     root = package_root(path)
     if root is None:
         return "Store 앱 폴더가 아님"
-    why = blockmap_problem(path, root)
+    key = ("blockmap", root)
+    if key not in packages:
+        packages[key] = read_blockmap(root)
+    why = blockmap_problem(path, root, packages[key])
     if why:
         return why
     if root not in packages:
