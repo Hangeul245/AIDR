@@ -11,10 +11,13 @@ Store 앱 DLL은 파일마다 서명하지 않고 패키지 전체에 서명한�
 """
 import base64
 import hashlib
+import threading
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from aidr.signer import MS_ROOTS
+from aidr import deadline
+from aidr.signer import MIN_ASK, MS_ROOTS, REPLY_WAIT, TURN_WAIT, SignerBusy
 
 WINDOWSAPPS = "c:\\program files\\windowsapps\\"
 SHA256 = "http://www.w3.org/2001/04/xmlenc#sha256"
@@ -73,7 +76,14 @@ def blockmap_problem(path: str, root: str, blockmap=None) -> str | None:
     return None
 
 
-def problem(path: str, signer, packages: dict) -> str | None:
+RETRY_SECONDS = 5   # 통과 못 한 패키지 결과를 다시 묻기까지 (설치가 끝나면 곧 풀리고, 한꺼번에 몰려도 한 번만 묻게)
+# 같은 패키지를 먼저 묻는 요청의 답을 기다리는 최대 초. 먼저 묻는 쪽이 서명 확인(차례+답)을 다 쓰는 만큼 기다리고,
+# 기다린 쪽은 직접 묻지 않는다 → 어느 쪽이든 드라이버 10초 안 (0.1.4 2차 검증 1: 1.5초라 바쁠 때 정상 앱이 막히던 것)
+ASK_WAIT = TURN_WAIT + REPLY_WAIT + 0.5
+_locks_guard = threading.Lock()
+
+
+def problem(path: str, signer, packages: dict, clock=time.monotonic) -> str | None:
     """Store 앱 파일을 공식 확인으로 통과시킬 수 있으면 None, 아니면 이유. packages는 패키지 상태 캐시"""
     root = package_root(path)
     if root is None:
@@ -87,10 +97,49 @@ def problem(path: str, signer, packages: dict) -> str | None:
     why = blockmap_problem(path, root, bm)
     if why:
         return why
-    pkg = packages.get(root) or signer.package(root)
-    if pkg["status"] == "Ok":
-        packages[root] = pkg   # Ok만 기억한다. 목록에 없음·확인 실패·설치 중(Servicing 등)을 남기면
-                               # guard를 다시 켤 때까지 그 앱이 막혔다 (9차 검증 1, 10차 검증 1)
+    pkg = packages.get(root) or _held(packages, root, clock)
+    if pkg is None:
+        # 같은 패키지는 한 번에 하나만 묻는다. 동시에 온 파일(guard는 요청마다 스레드)이 기억되기 전에 각자 물으러 가서
+        # 서명 확인 차례가 밀리고 다른 실행까지 막혔다 (0.1.4 검증 1). 누구든 남은 시간 안에서 잠금을 기다리고,
+        # 얻으면 기억된 결과를 먼저 보고 없을 때만 묻는다. 앞 요청이 답 없이 끝나도 기다리던 요청들이 차례로 물을 수 있다
+        # (0.1.4 5차 검증 2). 서명 확인도 남은 시간 안에서만 기다리므로 드라이버 10초를 넘지 않는다
+        lock = _lock_for(packages, root)
+        wait = min(ASK_WAIT, deadline.left() - MIN_ASK)   # 물을 시간(MIN_ASK)은 남긴다
+        if wait <= 0 or not lock.acquire(timeout=wait):
+            raise SignerBusy("같은 Store 앱 패키지 확인이 끝나지 않음")
+        try:
+            pkg = packages.get(root) or _held(packages, root, clock) or _ask(packages, root, signer, clock)
+        finally:
+            lock.release()   # 예외가 나도 푼다
+    return package_problem(pkg)
+
+
+def _ask(packages, root, signer, clock):
+    """PowerShell에 묻고 기억한다 (잠금을 쥔 채로 부른다)"""
+    pkg = signer.package(root)
+    if package_problem(pkg) is None:
+        packages[root] = pkg   # 세 가지 확인을 다 통과한 것만 오래 기억한다. 상태만 Ok이고 서명 파일을 못 읽은
+        packages.pop(("retry", root), None)   # 결과까지 남기면 계속 막혔다 (11차 검증 2, 9·10차 검증 1)
+    else:
+        packages[("retry", root)] = (clock(), pkg)
+    return pkg
+
+
+def _held(packages, root, clock):
+    """통과 못 한 결과는 잠깐만 쓴다 (11차 검증 1). 지났으면 None"""
+    held = packages.get(("retry", root))
+    if held is not None and clock() - held[0] < RETRY_SECONDS:
+        return held[1]
+    return None
+
+
+def _lock_for(packages, root):
+    with _locks_guard:
+        return packages.setdefault(("lock", root), threading.Lock())
+
+
+def package_problem(pkg) -> str | None:
+    """패키지 확인 결과 → 통과 못 하는 이유, 통과면 None"""
     if pkg["status"] != "Ok":
         return f"패키지 상태 {pkg['status'] or '확인 실패'}"
     if pkg["bm"] != "yes":

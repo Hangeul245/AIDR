@@ -616,7 +616,7 @@ def test_untrusted_load_keeps_cache_in_memory(tmp_path, monkeypatch):
 # 3·4차 1: 서명 확인은 어디서도 끝없이 기다리지 않는다
 class FakePS:
     """가짜 PowerShell 작업 프로세스. hang=True면 답을 안 준다."""
-    def __init__(self, hang=False, load_delay=0.0, dead=False):
+    def __init__(self, hang=False, load_delay=0.0, dead=False, reply_delay=0.0):
         import queue as q
         self.hang, self.lines, self.killed, self.sent = hang, q.Queue(), dead, []
         outer = self
@@ -632,7 +632,12 @@ class FakePS:
                     import threading
                     threading.Timer(load_delay, lambda: outer.lines.put('{"count": 3}\n')).start()
                     return
-                outer.lines.put(json.dumps({"status": "Valid", "type": "Authenticode", "signer": "CN=x", "root": ""}) + "\n")
+                line = json.dumps({"status": "Valid", "type": "Authenticode", "signer": "CN=x", "root": ""}) + "\n"
+                if reply_delay:
+                    import threading
+                    threading.Timer(reply_delay, lambda: outer.lines.put(line)).start()
+                else:
+                    outer.lines.put(line)
 
             def flush(self):
                 pass
@@ -1134,10 +1139,11 @@ def test_notfound_package_is_not_cached(tmp_path, monkeypatch):
     monkeypatch.setattr(appx, "package_root", lambda p: "C:\\Program Files\\WindowsApps\\App_2.0_x64__k")
     monkeypatch.setattr(appx, "read_blockmap", lambda root: {})
     monkeypatch.setattr(appx, "blockmap_problem", lambda path, root, bm: None)
-    cache = {}
-    assert appx.problem("x.dll", S(), cache) == "패키지 상태 NotFound"
-    assert appx.problem("x.dll", S(), cache) is None           # 다시 물어서 이번엔 통과
-    assert appx.problem("x.dll", S(), cache) is None and len(calls) == 2   # Ok는 기억
+    cache, now = {}, [0.0]
+    assert appx.problem("x.dll", S(), cache, clock=lambda: now[0]) == "패키지 상태 NotFound"
+    now[0] += appx.RETRY_SECONDS
+    assert appx.problem("x.dll", S(), cache, clock=lambda: now[0]) is None           # 다시 물어서 이번엔 통과
+    assert appx.problem("x.dll", S(), cache, clock=lambda: now[0]) is None and len(calls) == 2   # Ok는 기억
 
 
 # 9차 2: 시간 초과는 다시 시도하지 않는다 (시작이 LOAD_WAIT 두 배로 늦지 않게)
@@ -1239,9 +1245,10 @@ def test_only_ok_package_is_cached(monkeypatch, first):
     monkeypatch.setattr(appx, "package_root", lambda p: "C:\\Program Files\\WindowsApps\\App_2.0_x64__k")
     monkeypatch.setattr(appx, "read_blockmap", lambda root: {})
     monkeypatch.setattr(appx, "blockmap_problem", lambda path, root, bm: None)
-    cache = {}
-    assert appx.problem("x.dll", S(), cache) is not None
-    assert appx.problem("x.dll", S(), cache) is None and len(calls) == 2
+    cache, now = {}, [0.0]
+    assert appx.problem("x.dll", S(), cache, clock=lambda: now[0]) is not None
+    now[0] += appx.RETRY_SECONDS                     # 잠깐 기억한 뒤 다시 묻는다 (11차 1)
+    assert appx.problem("x.dll", S(), cache, clock=lambda: now[0]) is None and len(calls) == 2
 
 
 def test_unreadable_blockmap_is_not_cached(monkeypatch):
@@ -1282,3 +1289,523 @@ def test_real_ps_requeries_non_ok_package():
         assert json.loads(s._ask("APPX|" + root, 30))["status"] == "Ok"       # 다시 조회해 지금 상태
     finally:
         s.close()
+
+
+
+# 0.1.4 (11차 1): 통과 못 한 앱의 파일이 한꺼번에 몰려도 잠깐 동안은 한 번만 묻는다
+def _appx_setup(monkeypatch, results):
+    from aidr import appx
+    calls = []
+
+    class S:
+        def package(self, root):
+            calls.append(root)
+            return dict(results[min(len(calls), len(results)) - 1])
+
+    monkeypatch.setattr(appx, "package_root", lambda p: "C:\\Program Files\\WindowsApps\\App_2.0_x64__k")
+    monkeypatch.setattr(appx, "read_blockmap", lambda root: {})
+    monkeypatch.setattr(appx, "blockmap_problem", lambda path, root, bm: None)
+    return appx, S(), calls
+
+
+def test_burst_of_failing_package_asks_once(monkeypatch):
+    bad = {"status": "Modified", "kind": "Store", "bm": "yes", "root": "", "signer": ""}
+    appx, s, calls = _appx_setup(monkeypatch, [bad])
+    cache, now = {}, [100.0]
+    for i in range(60):
+        now[0] += 0.05
+        assert appx.problem(f"{i}.dll", s, cache, clock=lambda: now[0]) == "패키지 상태 Modified"
+    assert len(calls) == 1                     # 60개가 3초 안에 와도 한 번만 물음
+    now[0] += appx.RETRY_SECONDS
+    appx.problem("x.dll", s, cache, clock=lambda: now[0])
+    assert len(calls) == 2                     # 시간이 지나면 다시 물음
+
+
+# 0.1.4 (11차 2): 상태가 Ok여도 서명 확인(bm·루트)에 실패한 결과는 오래 기억하지 않는다
+@pytest.mark.parametrize("field,value", [("bm", "no"), ("root", "AB" * 20)])
+def test_ok_status_with_failed_signature_is_retried(monkeypatch, field, value):
+    from aidr import appx as a
+    good = {"status": "Ok", "kind": "Store", "bm": "yes", "root": next(iter(a.MS_ROOTS)), "signer": ""}
+    appx, s, calls = _appx_setup(monkeypatch, [dict(good, **{field: value}), good])
+    cache, now = {}, [0.0]
+    assert appx.problem("x.dll", s, cache, clock=lambda: now[0]) is not None
+    now[0] += appx.RETRY_SECONDS
+    assert appx.problem("x.dll", s, cache, clock=lambda: now[0]) is None
+    assert appx.problem("x.dll", s, cache, clock=lambda: now[0]) is None and len(calls) == 2   # 통과한 것은 기억
+
+
+def test_retry_seconds_is_short():
+    from aidr import appx
+    assert 1 <= appx.RETRY_SECONDS <= 30   # 설치가 끝나면 곧 풀리게, 한꺼번에 몰릴 때는 한 번만 묻게
+
+
+
+# 0.1.4 검증 1: 동시에 온 파일도 같은 패키지는 한 번만 묻는다 (guard는 요청마다 스레드)
+def test_concurrent_failing_package_asks_once(monkeypatch):
+    import threading, time
+    from aidr import appx
+    calls = []
+
+    class S:
+        def package(self, root):
+            calls.append(root)
+            time.sleep(0.2)   # 실제 이름 조회 0.1~0.4초
+            return {"status": "Modified", "kind": "Store", "bm": "yes", "root": "", "signer": ""}
+
+    monkeypatch.setattr(appx, "package_root", lambda p: "C:\\Program Files\\WindowsApps\\App_2.0_x64__k")
+    monkeypatch.setattr(appx, "read_blockmap", lambda root: {})
+    monkeypatch.setattr(appx, "blockmap_problem", lambda path, root, bm: None)
+    cache, out = {}, []
+    ts = [threading.Thread(target=lambda: out.append(appx.problem("x.dll", S(), cache))) for _ in range(60)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(5)
+    assert len(calls) == 1 and out == ["패키지 상태 Modified"] * 60
+
+
+def test_waiting_for_same_package_is_bounded(monkeypatch):
+    import time
+    from aidr import appx, signer as sg
+    monkeypatch.setattr(appx, "ASK_WAIT", 0.05)
+    monkeypatch.setattr(appx, "package_root", lambda p: "C:\\Program Files\\WindowsApps\\App_2.0_x64__k")  # noqa
+    monkeypatch.setattr(appx, "read_blockmap", lambda root: {})
+    monkeypatch.setattr(appx, "blockmap_problem", lambda path, root, bm: None)
+    cache = {}
+    appx._lock_for(cache, "C:\\Program Files\\WindowsApps\\App_2.0_x64__k").acquire()   # 먼저 묻는 중
+    t = time.time()
+    with pytest.raises(sg.SignerBusy):
+        appx.problem("x.dll", None, cache)
+    assert time.time() - t < 0.5
+
+
+def test_ask_wait_fits_under_driver_limit():
+    from aidr import appx, signer as sg
+    # 기다리는 쪽은 직접 묻지 않으므로 ASK_WAIT만, 먼저 묻는 쪽은 차례+답만 쓴다. 둘 다 드라이버 10초 안
+    assert sg.TURN_WAIT + sg.REPLY_WAIT <= appx.ASK_WAIT < 10
+
+
+def _one_app(monkeypatch, appx, root="C:\\Program Files\\WindowsApps\\App_2.0_x64__k"):
+    monkeypatch.setattr(appx, "package_root", lambda p: root if not p.startswith("B") else "C:\\Program Files\\WindowsApps\\B_1.0_x64__k")
+    monkeypatch.setattr(appx, "read_blockmap", lambda root: {})
+    monkeypatch.setattr(appx, "blockmap_problem", lambda path, root, bm: None)
+    return root
+
+
+def _ok(appx):
+    return {"status": "Ok", "kind": "Store", "bm": "yes", "root": next(iter(appx.MS_ROOTS)), "signer": ""}
+
+
+# 0.1.4 2차 1: 첫 답이 늦어도(1.5초 넘게) 기다린 쪽은 그 답을 쓴다
+def test_waiters_use_slow_first_answer(monkeypatch):
+    import threading, time
+    from aidr import appx
+    _one_app(monkeypatch, appx)
+    calls = []
+
+    class S:
+        def package(self, root):
+            calls.append(root)
+            time.sleep(2.0)
+            return _ok(appx)
+
+    cache, out = {}, []
+    ts = [threading.Thread(target=lambda: out.append(appx.problem("x.dll", S(), cache))) for _ in range(20)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(12)
+    assert len(calls) == 1 and out == [None] * 20
+
+
+# 0.1.4 2차 1: 기다려도 답이 없으면 직접 묻지 않고 SignerBusy
+def test_waiter_does_not_ask_after_timeout(monkeypatch):
+    import threading, time
+    from aidr import appx, signer as sg
+    _one_app(monkeypatch, appx)
+    monkeypatch.setattr(appx, "ASK_WAIT", 0.1)
+    calls, errors = [], []
+
+    class S:
+        def package(self, root):
+            calls.append(root)
+            time.sleep(0.5)
+            return _ok(appx)
+
+    cache = {}
+    first = threading.Thread(target=lambda: appx.problem("x.dll", S(), cache))
+    first.start()
+    time.sleep(0.05)
+    try:
+        appx.problem("y.dll", S(), cache)
+    except sg.SignerBusy as e:
+        errors.append(e)
+    first.join(3)
+    assert len(errors) == 1 and len(calls) == 1
+
+
+# 0.1.4 2차 2: 조회 중 예외가 나도 잠금이 풀린다
+def test_lock_released_after_exception(monkeypatch):
+    from aidr import appx
+    _one_app(monkeypatch, appx)
+    n = []
+
+    class S:
+        def package(self, root):
+            n.append(1)
+            if len(n) == 1:
+                raise RuntimeError("PowerShell 오류")
+            return _ok(appx)
+
+    cache = {}
+    with pytest.raises(RuntimeError):
+        appx.problem("x.dll", S(), cache)
+    assert appx.problem("x.dll", S(), cache) is None and len(n) == 2
+
+
+# 0.1.4 2차 2: 패키지마다 잠금이 따로다
+def test_other_package_does_not_wait(monkeypatch):
+    import time
+    from aidr import appx
+    root = _one_app(monkeypatch, appx)
+    cache = {}
+    appx._lock_for(cache, root).acquire()   # 앱 A를 묻는 중
+
+    class S:
+        def package(self, r):
+            return _ok(appx)
+
+    t = time.time()
+    assert appx.problem("B.dll", S(), cache) is None
+    assert time.time() - t < 0.5
+
+
+# 0.1.4 2차 2: 잠금을 잡은 뒤 먼저 끝난 통과 결과를 다시 본다
+def test_leader_rechecks_after_lock(monkeypatch):
+    from aidr import appx
+    root = _one_app(monkeypatch, appx)
+    cache = {}
+
+    class Lock:
+        def acquire(self, blocking=True, timeout=-1):
+            cache[root] = _ok(appx)   # 잡는 사이에 다른 요청이 통과 결과를 남김
+            return True
+
+        def release(self):
+            pass
+
+    cache[("lock", root)] = Lock()
+
+    class S:
+        def package(self, r):
+            pytest.fail("이미 남은 결과가 있으면 다시 묻지 않음")
+
+    assert appx.problem("x.dll", S(), cache) is None
+
+
+
+# 0.1.4 3차 2: 잠금을 잡은 뒤 먼저 끝난 실패 기록도 다시 본다
+def test_leader_rechecks_failure_record_after_lock(monkeypatch):
+    from aidr import appx
+    root = _one_app(monkeypatch, appx)
+    cache = {}
+    bad = {"status": "Modified", "kind": "Store", "bm": "yes", "root": "", "signer": ""}
+
+    class Lock:
+        def acquire(self, blocking=True, timeout=-1):
+            cache[("retry", root)] = (0.0, bad)   # 잡는 사이에 다른 요청이 실패 기록을 남김
+            return True
+
+        def release(self):
+            pass
+
+    cache[("lock", root)] = Lock()
+
+    class S:
+        def package(self, r):
+            pytest.fail("이미 남은 결과가 있으면 다시 묻지 않음")
+
+    assert appx.problem("x.dll", S(), cache, clock=lambda: 1.0) == "패키지 상태 Modified"
+
+
+# 0.1.4 3차 1: 기다리는 곳들은 실행 검사 요청의 남은 시간 안에서만 기다린다
+def test_deadline_left():
+    import math
+    from aidr import deadline
+    assert deadline.left() == math.inf
+    now = [0.0]
+    with deadline.start(9.5, clock=lambda: now[0]):
+        now[0] = 3.0
+        assert deadline.left() == 6.5
+    assert deadline.left() == math.inf
+
+
+def test_signer_refuses_when_no_time_for_reply():
+    import time
+    from aidr import deadline, signer as sg
+    s = sg.Signer(launch=FakePS)
+    with deadline.start(sg.MIN_ASK - 0.5):
+        t = time.time()
+        with pytest.raises(sg.SignerBusy, match="시간이 모자라"):
+            s.check("C:\\a.dll")
+        assert time.time() - t < 0.2
+    with deadline.start(sg.REPLY_WAIT - 0.5):                # 4초가 안 남아도 1초 넘게 남았으면 묻는다 (4차 낮음 1)
+        assert s.check("C:\\a.dll")["status"] == "Valid"
+    assert s.check("C:\\a.dll")["status"] == "Valid"       # 제한이 없으면 그대로
+
+
+def test_signer_turn_wait_shrinks_to_deadline():
+    import time
+    from aidr import deadline, signer as sg
+    s = sg.Signer(launch=FakePS)
+    s._lock.acquire()                                   # 다른 확인이 차례를 쥐고 있음
+    with deadline.start(sg.MIN_ASK + 0.3):
+        t = time.time()
+        with pytest.raises(sg.SignerBusy):
+            s.check("C:\\a.dll")
+        assert time.time() - t < 1.0                    # 차례를 4초가 아니라 0.3초만 기다림
+
+
+def test_appx_waiter_shrinks_to_deadline(monkeypatch):
+    import time
+    from aidr import appx, deadline, signer as sg
+    root = _one_app(monkeypatch, appx)
+    cache = {}
+    appx._lock_for(cache, root).acquire()
+    with deadline.start(0.3):
+        t = time.time()
+        with pytest.raises(sg.SignerBusy):
+            appx.problem("x.dll", None, cache)
+        assert time.time() - t < 1.0
+
+
+def test_judge_starts_deadline(monkeypatch):
+    import contextlib
+    from test_exec_guard import make
+    started = []
+
+    @contextlib.contextmanager
+    def start(seconds=None):
+        started.append(1)
+        yield
+
+    monkeypatch.setattr(g.deadline, "start", start)
+    guard, _, _ = make()
+    guard.judge("C:\\Users\\u\\a.dll")
+    assert started == [1]
+
+
+def test_budget_under_driver_limit():
+    from aidr import deadline
+    assert deadline.BUDGET < 10
+
+
+
+# 0.1.4 4차 중간 1: 큰 서명 파일은 답이 4초를 넘어도 요청의 남은 시간까지 기다린다
+def test_slow_reply_within_deadline_is_accepted(monkeypatch, tmp_path):
+    from aidr import deadline, signer as sg
+    monkeypatch.setattr(sg, "REPLY_WAIT", 0.2)              # 기본 제한은 짧게
+    monkeypatch.setattr(sg, "BIG_FILE", 10)                 # 큰 파일 흉내
+    big = tmp_path / "big.dll"
+    big.write_bytes(b"x" * 100)
+    s = sg.Signer(launch=lambda: FakePS(reply_delay=0.6))   # 답이 기본 제한보다 늦음
+
+    def in_request():   # 제한은 스레드마다라 그 스레드 안에서 건다
+        with deadline.start(2.0):
+            return s.check(str(big))
+
+    assert _call_in_thread(in_request, 3)["value"]["status"] == "Valid"
+    assert s.restarts == 0
+
+
+def test_reply_never_outlives_deadline():
+    import time
+    from aidr import deadline, signer as sg
+    s = sg.Signer(launch=lambda: FakePS(hang=True))
+    def in_request():
+        with deadline.start(1.5):
+            return s.check("C:\\a.dll")
+
+    t = time.time()
+    assert isinstance(_call_in_thread(in_request, 3)["error"], sg.SignerBusy)
+    assert time.time() - t < 2.2 and s.restarts == 1
+
+
+# 0.1.4 4차 낮음 2: 먼저 묻던 요청이 답 없이 끝나면, 시간이 남은 기다리던 요청이 묻는다
+def test_waiter_asks_when_leader_gave_up(monkeypatch):
+    import threading, time
+    from aidr import appx, deadline, signer as sg
+    _one_app(monkeypatch, appx)
+    n = []
+
+    class S:
+        def package(self, root):
+            n.append(1)
+            if len(n) == 1:
+                time.sleep(0.3)
+                raise sg.SignerBusy("실행 검사 시간이 모자라 서명 확인을 못 함")   # 큰 파일: 시간 부족
+            return _ok(appx)
+
+    cache, out = {}, []
+    leader = threading.Thread(target=lambda: out.append(("leader", _try(lambda: appx.problem("big.dll", S(), cache)))))
+    leader.start()
+    time.sleep(0.05)
+    with deadline.start(5.0):
+        out.append(("small", appx.problem("small.dll", S(), cache)))
+    leader.join(3)
+    assert ("small", None) in out and len(n) == 2
+
+
+def _try(fn):
+    try:
+        return fn()
+    except Exception as e:
+        return e
+
+
+# 0.1.4 4차 낮음 3
+def test_deadline_is_per_thread():
+    import threading
+    from aidr import deadline
+    seen = {}
+
+    def run(name, secs):
+        with deadline.start(secs):
+            import time
+            time.sleep(0.05)
+            seen[name] = deadline.left()
+
+    a = threading.Thread(target=run, args=("a", 2.0))
+    b = threading.Thread(target=run, args=("b", 8.0))
+    a.start(); b.start(); a.join(); b.join()
+    assert seen["a"] < 2.0 and seen["b"] > 7.0
+
+
+def test_deadline_cleared_after_exception():
+    import math
+    from aidr import deadline
+    with pytest.raises(ValueError):
+        with deadline.start(1.0):
+            raise ValueError
+    assert deadline.left() == math.inf
+
+
+def test_appx_negative_time_is_busy_not_silent(monkeypatch):
+    from aidr import appx, deadline, signer as sg
+    root = _one_app(monkeypatch, appx)
+    cache = {}
+    appx._lock_for(cache, root).acquire()
+    with deadline.start(-0.5):
+        with pytest.raises(sg.SignerBusy):
+            appx.problem("x.dll", None, cache)
+
+
+def test_budget_is_close_to_driver_limit():
+    from aidr import deadline
+    assert 9.0 <= deadline.BUDGET < 10
+
+
+def test_judge_starts_deadline_before_holding_file(monkeypatch):
+    import contextlib, math
+    from aidr import deadline
+    from test_exec_guard import make
+    seen = []
+
+    @contextlib.contextmanager
+    def hold(path, quiet=False):
+        seen.append(deadline.left())
+        yield True
+
+    monkeypatch.setattr(g.filelock, "hold", hold)
+    guard, _, _ = make()
+    guard.judge("C:\\Users\\u\\a.dll")
+    assert seen and seen[0] != math.inf
+
+
+
+# 0.1.4 5차 1: 작은 파일은 요청 안이어도 답을 REPLY_WAIT까지만 기다린다 (멈춘 확인 하나가 차례를 오래 쥐지 않게)
+def test_small_file_reply_is_capped_in_request(monkeypatch, tmp_path):
+    import time
+    from aidr import deadline, signer as sg
+    monkeypatch.setattr(sg, "REPLY_WAIT", 0.3)
+    small = tmp_path / "a.dll"
+    small.write_bytes(b"x")
+    s = sg.Signer(launch=lambda: FakePS(hang=True))
+
+    def in_request():
+        with deadline.start(9.0):
+            return s.check(str(small))
+
+    t = time.time()
+    assert isinstance(_call_in_thread(in_request, 3)["error"], sg.SignerBusy)
+    assert time.time() - t < 1.0
+
+
+# 0.1.4 5차 3: 차례를 기다린 시간은 답 시간에서 빠진다 (합쳐서 요청의 남은 시간 안)
+def test_turn_time_is_taken_from_reply_time(monkeypatch, tmp_path):
+    import threading, time
+    from aidr import deadline, signer as sg
+    monkeypatch.setattr(sg, "BIG_FILE", 10)
+    big = tmp_path / "big.dll"
+    big.write_bytes(b"x" * 100)
+    s = sg.Signer(launch=lambda: FakePS(hang=True))
+    s._lock.acquire()
+    threading.Timer(0.6, s._lock.release).start()           # 다른 확인이 0.6초 쥐고 있다 놓음
+
+    def in_request():
+        with deadline.start(1.8):
+            return s.check(str(big))
+
+    t = time.time()
+    assert isinstance(_call_in_thread(in_request, 4)["error"], sg.SignerBusy)
+    assert time.time() - t < 2.1                             # 0.6 + 1.8이 아니라 1.8 안에 끝남
+
+
+def test_min_ask_is_positive():
+    from aidr import signer as sg
+    assert 0.5 <= sg.MIN_ASK < sg.REPLY_WAIT
+
+
+# 0.1.4 5차 2: 앞 요청이 답 없이 끝나도 기다리던 요청들이 모두 답을 받는다
+def test_all_waiters_served_when_leader_gave_up(monkeypatch):
+    import threading, time
+    from aidr import appx, deadline, signer as sg
+    _one_app(monkeypatch, appx)
+    n = []
+
+    class S:
+        def package(self, root):
+            n.append(1)
+            if len(n) == 1:
+                time.sleep(0.3)
+                raise sg.SignerBusy("실행 검사 시간이 모자라 서명 확인을 못 함")
+            return _ok(appx)
+
+    cache, out = {}, []
+    leader = threading.Thread(target=lambda: out.append(_try(lambda: appx.problem("big.dll", S(), cache))))
+    leader.start()
+    time.sleep(0.05)
+
+    def small():
+        with deadline.start(5.0):
+            out.append(appx.problem("small.dll", S(), cache))
+
+    ts = [threading.Thread(target=small) for _ in range(20)]
+    for t in ts:
+        t.start()
+    for t in ts + [leader]:
+        t.join(5)
+    assert out.count(None) == 20 and len(n) == 2            # 작은 파일 20개 모두 허용, 다시 묻기는 1번
+
+
+def test_appx_keeps_time_to_ask(monkeypatch):
+    import time
+    from aidr import appx, deadline, signer as sg
+    root = _one_app(monkeypatch, appx)
+    cache = {}
+    appx._lock_for(cache, root).acquire()
+    with deadline.start(sg.MIN_ASK + 0.2):
+        t = time.time()
+        with pytest.raises(sg.SignerBusy):
+            appx.problem("x.dll", None, cache)
+        assert time.time() - t < 0.6                         # 물을 시간(MIN_ASK)을 남기고 0.2초만 기다림

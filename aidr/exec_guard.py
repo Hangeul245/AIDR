@@ -19,7 +19,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from aidr import appx, filelock, hashes
+from aidr import appx, deadline, filelock, hashes
 from aidr.fltport import path
 from aidr.grades import ORDER
 from aidr.signer import MS_SIGNER, SignerBusy, SignerError, official, problem
@@ -164,7 +164,7 @@ class Guard:
         내용 쓰기는 실행하려고 연 Windows가 이미 막고 있다. 실행하려고 연 파일과 AIDR이 경로로 다시 연 파일이
         같은지는 드라이버가 파일 ID를 넘겨야 확인할 수 있다 (남은 문제, 위협 모델에서 다룸)."""
         try:
-            with filelock.hold(p, quiet=True):
+            with deadline.start(), filelock.hold(p, quiet=True):   # 해시 시간까지 남은 시간에서 뺀다
                 kind, value = self._check(p)
             if kind == "add":
                 self._add_baseline(*value)

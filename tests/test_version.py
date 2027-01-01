@@ -14,3 +14,5 @@ def test_versions_match_everywhere():
     cargo = (ROOT / "ui" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
     assert re.search(r'^version = "([^"]+)"', cargo, re.M).group(1) == v
     assert f"AIDR {v} ·" in (ROOT / "ui" / "dist" / "index.html").read_text(encoding="utf-8")
+    lock = (ROOT / "ui" / "src-tauri" / "Cargo.lock").read_text(encoding="utf-8")
+    assert re.search(r'name = "aidr-ui"\r?\nversion = "([^"]+)"', lock).group(1) == v   # 빌드 뒤 따로 커밋하지 않게 (0.1.4 검증 2)

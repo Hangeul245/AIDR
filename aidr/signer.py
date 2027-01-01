@@ -6,11 +6,15 @@
 """
 import base64
 import json
+import math
+import os
 import queue
 import re
 import subprocess
 import threading
 import time
+
+from aidr import deadline
 
 # Microsoft 루트 인증서 지문. guard --baseline이 찍는 루트 분포로 확인한다
 MS_ROOTS = frozenset({
@@ -124,6 +128,8 @@ def problem(sig: dict) -> str | None:
 
 
 TURN_WAIT = 4    # 서명 확인 차례를 기다리는 최대 초
+MIN_ASK = 1.0    # 실행 검사 요청에 이만큼도 안 남았으면 묻지 않는다 (작은 파일은 보통 0.1초 안에 답이 온다)
+BIG_FILE = 200 * 1024 * 1024   # 이보다 큰 파일만 답을 요청의 남은 시간까지 기다린다 (msedge.dll 386MB는 한가해도 3.9초)
 REPLY_WAIT = 4   # 차례를 얻은 뒤 PowerShell 답을 기다리는 최대 초. 둘을 합쳐도 드라이버가 스스로 막는 10초보다 짧게
 LOAD_WAIT = 120  # guard 시작 때 Store 앱 패키지 목록 읽기 (포트 연결 전이라 길어도 됨)
 STORE_BACKOFF = 600   # 목록 읽기가 실패하면 이만큼(초) Store 앱 확인은 바로 막고 목록을 다시 읽지 않는다 (7차 검증 3)
@@ -226,13 +232,20 @@ class Signer:
         self.load_failed = True
         self._no_store_until = time.monotonic() + STORE_BACKOFF
 
-    def _ask(self, line, wait=None, turn=None, rewarm=True, loading=False):
+    def _ask(self, line, wait=None, turn=None, rewarm=True, loading=False, long_reply=False):
         store = line.startswith("APPX|")
         if store and time.monotonic() < self._no_store_until:
             raise SignerBusy("Store 앱 목록을 읽지 못해 잠시 Store 앱 확인을 막음")
         if self._loading and not loading:
             raise SignerBusy("Store 앱 목록을 다시 읽는 중")
-        if not self._lock.acquire(timeout=turn or TURN_WAIT):
+        # 실행 검사 요청 안이면 그 요청의 남은 시간에 맞춘다 (0.1.4 3·4차 검증):
+        # MIN_ASK도 안 남았으면 묻지 않고, 차례는 MIN_ASK를 남기고 기다리고, 답은 남은 시간까지 기다린다.
+        # 답을 4초로 자르면 큰 서명 파일(msedge.dll 386MB는 한가해도 3.9초)이 막히고,
+        # 답 시간 4초를 통째로 남기려 하면 해시가 5.5초를 넘은 정상 프로그램이 묻지도 못했다
+        left = deadline.left()
+        if left < MIN_ASK:
+            raise SignerBusy("실행 검사 시간이 모자라 서명 확인을 못 함")
+        if not self._lock.acquire(timeout=min(turn or TURN_WAIT, left - MIN_ASK)):
             raise SignerBusy("서명 확인 차례를 기다리다 시간 초과")
         if store and self._loading and not loading:
             # 표시가 켜지기 전부터 기다리던 Store 앱 요청이 목록 읽기보다 먼저 차례를 얻은 경우 (7차 검증 1).
@@ -249,8 +262,17 @@ class Signer:
                 # 스스로 죽었거나 쓰기가 실패함 → 다시 띄운다. 오류만 내면 guard를 다시 켤 때까지 계속 막혔다 (5차 검증 1·3)
                 self._restart(rewarm)
                 raise SignerBusy("서명 확인 작업 프로세스가 끝나 다시 띄움") from None
+            left = deadline.left()   # 차례를 기다린 시간은 이미 빠져 있다
+            if left == math.inf:
+                reply_wait = wait or REPLY_WAIT
+            elif long_reply:
+                reply_wait = max(left, MIN_ASK / 10)   # 큰 파일: 남은 시간까지
+            else:
+                # 작은 파일은 4초를 넘기면 멈춘 것으로 본다. 남은 시간까지 기다리면 멈춘 확인 하나가 차례를 9.5초 쥐어
+                # 뒤의 정상 요청까지 막혔다 (0.1.4 5차 검증 1)
+                reply_wait = max(min(wait or REPLY_WAIT, left), MIN_ASK / 10)
             try:
-                reply = self._replies.get(timeout=wait or REPLY_WAIT)
+                reply = self._replies.get(timeout=reply_wait)
             except queue.Empty:
                 self._restart(rewarm)   # 멈춘 작업 프로세스를 그대로 두면 다음 확인도 모두 막힌다
                 raise SignerTimeout("서명 확인 응답 시간 초과 (작업 프로세스를 다시 띄움)") from None
@@ -262,7 +284,11 @@ class Signer:
             self._lock.release()
 
     def check(self, path) -> dict:
-        reply = self._ask(str(path).replace("\r", "").replace("\n", ""))
+        try:
+            big = os.path.getsize(path) > BIG_FILE
+        except (OSError, ValueError, TypeError):
+            big = False
+        reply = self._ask(str(path).replace("\r", "").replace("\n", ""), long_reply=big)
         try:
             return _clean(json.loads(reply))
         except (ValueError, AttributeError):
