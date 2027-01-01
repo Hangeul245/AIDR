@@ -74,6 +74,7 @@ def build(scan):
         items.append({
             "name": Path(r.get("path", "?")).name,
             "path": r.get("path", "?"),
+            "sha256": r.get("sha256"),
             "grade": grade,
             "scan_grade": scan_grade,
             "headline": HEADLINE[grade],

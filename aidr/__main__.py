@@ -8,6 +8,7 @@ python -m aidr dashboard [--days 7] [--out 대시보드.html | --json]   (검사
 python -m aidr guard [--baseline] [--hashes 목록 ...] [--no-extra-rules]   (Minifilter 실행 검사, 관리자 권한, VM에서만)
 python -m aidr quarantine list | restore <격리 ID> | add <파일> [--reason 이유]
 python -m aidr state   (앱 화면용 JSON: 검사 기록, 격리함, 검토 대기, 감시 기록)
+python -m aidr detonate <파일> [--seconds 60] [--json] | --check   (격리 VM에서 실제로 실행하고 행위 보기)
 python -m aidr update   (MalwareBazaar 해시 목록 갱신)
 python -m aidr rules-update   (YARA Forge core 규칙 받기, 저장소 밖 C:\airm\rules)
 python -m aidr features <폴더> --out 특징.jsonl [--limit N] [--label 0] [--recursive]   (PE 특징 추출 + 요약)
@@ -111,6 +112,11 @@ def main(argv=None) -> int:
     q.add_argument("action", choices=["list", "restore", "add"])
     q.add_argument("qid", nargs="?", help="restore: 격리 ID, add: 격리할 파일")
     q.add_argument("--reason", default="사용자가 격리", help="add: 격리 이유")
+    det = sub.add_parser("detonate", help="샌드박스 실행: 격리된 VirtualBox VM에서 파일을 실제로 실행하고 행위를 본다 (호스트에서는 실행 안 함)")
+    det.add_argument("file", type=Path, nargs="?")
+    det.add_argument("--check", action="store_true", help="VM 준비 상태만 확인")
+    det.add_argument("--seconds", type=int, default=60)
+    det.add_argument("--json", action="store_true", help="결과를 JSON으로 (앱에서 부를 때)")
     st = sub.add_parser("state", help="앱 화면용 상태 JSON (검사 기록, 격리함, 검토 대기, 감시 기록)")
     st.add_argument("--days", type=int, default=7)
     st.add_argument("--history", type=Path, help=argparse.SUPPRESS)
@@ -184,6 +190,8 @@ def main(argv=None) -> int:
         return 0
     if args.command == "isr":
         return _isr(args)
+    if args.command == "detonate":
+        return _detonate(args)
     if args.command == "state":
         print(json.dumps(_state(args), ensure_ascii=False))
         return 0
@@ -494,6 +502,35 @@ def _clean(text):
     return "".join(c if c.isprintable() else "?" for c in str(text))
 
 
+def _detonate(args):
+    from aidr import detonate
+    if args.check or not args.file:
+        rows = detonate.check()
+        for name, ok, note in rows:
+            print(f"{'됨' if ok else '안 됨'} | {name} | {note}")
+        return 0 if all(ok for _, ok, _ in rows) else 1
+    try:
+        result = detonate.run(args.file, seconds=max(10, min(args.seconds, 300)))
+    except detonate.SandboxError as e:
+        print(f"샌드박스 실패: {e}", file=sys.stderr)
+        return 1
+    detonate.save(result)
+    if result["grade"] in ("의심", "검토 필요"):
+        reviews = _reviews()
+        if reviews.add({"path": result["path"], "sha256": result["sha256"], "verdict": result["grade"],
+                        "reasons": ["샌드박스: " + r for r in result["reasons"]]}):
+            reviews.save()
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(f"샌드박스 결과: {result['grade']} ({result['seconds']}초, 실행 {'됨' if result['started'] else '안 됨'})")
+        for r in result["reasons"] + result["signals"]:
+            print(f"  - {r}")
+        if result["grade"] == "정상":
+            print("  아무 행위도 안 보였지만, VM을 알아채고 가만히 있는 경우가 있어 원래 등급은 낮추지 않음")
+    return 0
+
+
 def _state(args):
     """앱이 한 번에 받아 가는 화면 데이터. 파일 이름·경로는 제어 문자를 ?로 바꿔서 넘긴다."""
     from aidr import dashboard, history, quarantine
@@ -523,6 +560,19 @@ def _state(args):
     except OSError:
         lines = []
     data["watch_log"] = [_clean(x) for x in reversed(lines)]
+    from aidr import detonate
+    dets = {}
+    try:
+        for p in sorted(detonate.out_dir().glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:200]:
+            r = detonate.load(p.stem)
+            if r and isinstance(r.get("reasons"), list):
+                dets[p.stem] = {"grade": r.get("grade"), "reasons": [_clean(x) for x in r["reasons"]],
+                                "signals": [_clean(x) for x in r.get("signals", [])], "ran_at": r.get("ran_at"),
+                                "started": bool(r.get("started")), "seconds": r.get("seconds")}
+    except OSError:
+        pass
+    data["detonations"] = dets
+    data["sandbox_ready"] = bool(os.environ.get("AIDR_VM"))
     return data
 
 

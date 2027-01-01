@@ -10,7 +10,7 @@ import os
 import secrets
 import time
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from aidr.audit_log import AuditLog
 
@@ -83,7 +83,7 @@ class Requests:
         self.folder = Path(folder)
 
     def create(self, result) -> str:
-        raw_name =  Path(result["path"]).name
+        raw_name = PureWindowsPath(result["path"]).name   # 드라이버가 주는 경로는 Windows 형식 (리눅스 CI에서도 폴더가 빠지게)
         req_id = secrets.token_hex(8)
         safe_name = "".join(ch if ch.isprintable() else "?" for ch in raw_name) 
         data = {

@@ -1,17 +1,9 @@
-
 (function () {
   "use strict";
+  var tauri = window.__TAURI__ && window.__TAURI__.core;
   var GRADES = ["악성", "의심", "검토 필요", "정상"];
-  var CARDS = [
-    {key: "files", title: "검사한 파일", total: function (t) { return t.files; }, sub: function (t) { return "검사 " + t.scans + "번"; }},
-    {key: "risky", title: "위험 파일", sw: "c0", total: function (t) { return t["악성"] + t["의심"]; }, sub: function (t) { return "악성 " + t["악성"] + " · 의심 " + t["의심"]; }},
-    {key: "review", title: "검토 필요", sw: "c2", total: function (t) { return t["검토 필요"]; }, sub: function () { return "정상으로 처리하지 않음"; }},
-    {key: "ai", title: "AI 분석", sw: "cai", total: function (t) { return t.ai; }, sub: function (t) { return "재사용 " + t.ai_cached; }}
-  ];
-  var SERIES = {files: GRADES, risky: ["악성", "의심"], review: ["검토 필요"], ai: ["ai"]};
-  var COLOR = {"악성": "#ef4444", "의심": "#f97316", "검토 필요": "#eab308", "정상": "#3f3f46", "ai": "#3b82f6"};
-  var TITLES = {overview: "개요", alerts: "탐지", scans: "검사 기록"};
-  var state = {data: null, metric: "files", view: "overview", grade: "all", query: "", scan: null};
+  var TITLES = {home: "홈", scan: "검사", protect: "실시간 보호", history: "검사 기록·리포트", quarantine: "격리함", review: "검토 대기", settings: "설정"};
+  var state = {data: null, view: "home", grade: "all", query: "", scan: null, watch: {running: false, folders: []}, busy: false, lastScan: null};
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -20,155 +12,49 @@
     if (text !== undefined && text !== null) e.textContent = String(text);
     return e;
   }
-  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); return n; }
   function gi(g) { var i = GRADES.indexOf(g); return i < 0 ? 2 : i; }
-  function sev(g) {
-    var s = el("span", "sev g" + gi(g));
-    s.appendChild(el("span", "sw c" + gi(g)));
-    s.appendChild(document.createTextNode(g));
-    return s;
-  }
+  function sev(g) { var s = el("span", "sev g" + gi(g)); s.appendChild(el("span", "sw c" + gi(g))); s.appendChild(document.createTextNode(g)); return s; }
   function fmt(n) { return Number(n || 0).toLocaleString("ko-KR"); }
-  function svg(tag, attrs, text) {
-    var e = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); });
-    if (text !== undefined) e.textContent = String(text);
-    return e;
+  function when(iso) { if (!iso) return ""; var d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString("ko-KR", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}); }
+
+  var settings = {folders: [], llm: false, days: 7, watchQuarantine: false};
+  try { var saved = JSON.parse(localStorage.getItem("aidr.settings") || "null"); if (saved) settings = Object.assign(settings, saved); } catch (e) { }
+  function saveSettings() { try { localStorage.setItem("aidr.settings", JSON.stringify(settings)); } catch (e) { } }
+
+  var toastTimer = null;
+  function toast(msg, bad) {
+    var t = $("toast"); t.textContent = msg; t.className = "toast" + (bad ? " err" : ""); t.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, 4000);
   }
+
+  function call(cmd, args) {
+    if (!tauri) return Promise.reject("앱 안에서만 동작합니다");
+    return tauri.invoke(cmd, args || {});
+  }
+  function withState(p) {
+    return p.then(function (s) { render(JSON.parse(s)); });
+  }
+  function load() { return withState(call("state", {days: Number(settings.days)})).catch(function (e) { toast(String(e), true); }); }
 
   function show(view) {
     state.view = view;
-    ["overview", "alerts", "scans"].forEach(function (v) { $("v-" + v).hidden = v !== view; });
-    Array.prototype.forEach.call(document.querySelectorAll(".menu[data-view]"), function (m) {
-      m.className = "menu" + (m.getAttribute("data-view") === view ? " on" : "");
+    Object.keys(TITLES).forEach(function (v) { $("v-" + v).hidden = v !== view; });
+    Array.prototype.forEach.call(document.querySelectorAll(".menu"), function (m) {
+      m.classList.toggle("on", m.getAttribute("data-view") === view);
     });
     $("title").textContent = TITLES[view];
-    if (view === "alerts") renderAlerts();
-    if (view === "scans") renderScans();
+    $("drawer").className = "drawer";
+    if (state.data) renderView();
   }
 
-  function stTile(title, value, sub, ok) {
-    var t = el("div", "st");
-    t.appendChild(el("div", "t", title));
-    var v = el("div", "v");
-    v.appendChild(el("span", "dot" + (ok === true ? " ok" : ok === false ? " bad" : "")));
-    v.appendChild(document.createTextNode(value));
-    t.appendChild(v);
-    t.appendChild(el("div", "s", sub || ""));
+  function stat(title, value, sub, dotOk, small) {
+    var t = el("div", "stat"), h = el("div", "t");
+    if (dotOk !== undefined) h.appendChild(el("span", "dot" + (dotOk === true ? " ok" : dotOk === false ? " bad" : "")));
+    h.appendChild(document.createTextNode(title)); t.appendChild(h);
+    t.appendChild(el("div", "v" + (small ? " small" : ""), value));
+    if (sub) t.appendChild(el("div", "s", sub));
     return t;
-  }
-
-  function renderStatus() {
-    var box = $("status"); clear(box);
-    var s = state.data.status, latest = state.data.latest;
-    if (s) {
-      box.appendChild(stTile("악성 해시 목록", fmt(s.hashes) + "개", s.feed_updated ? "MalwareBazaar 갱신 " + s.feed_updated : "MalwareBazaar 목록 없음", s.hashes > 0));
-      box.appendChild(stTile("YARA 규칙", s.rules === null ? "없음" : fmt(s.rules) + "개", "rules/aidr.yar", s.rules ? true : false));
-      box.appendChild(stTile("ML 모델", s.ml ? "준비됨" : "없음", s.ml ? "32비트 PE만 채점" : "ML 판정 생략", s.ml));
-    } else {
-      box.appendChild(stTile("악성 해시 목록", "-", "상태 정보 없음"));
-      box.appendChild(stTile("YARA 규칙", "-", ""));
-      box.appendChild(stTile("ML 모델", "-", ""));
-    }
-    var on = latest && latest.llm;
-    box.appendChild(stTile("AI 분석", on ? "켜짐" : "꺼짐", on ? "로컬 Ollama · 회색 지대만" : "기본값 (해시·YARA·ML로 판정)", on ? true : null));
-    box.appendChild(stTile("마지막 검사", latest ? latest.scanned_at : "없음", latest ? latest.root : "", latest ? true : null));
-  }
-
-  function renderCards() {
-    var box = $("cards"); clear(box);
-    var t = state.data.totals;
-    CARDS.forEach(function (c) {
-      var card = el("div", "card" + (state.metric === c.key ? " on" : ""));
-      var title = el("div", "t");
-      if (c.sw) title.appendChild(el("span", "sw " + c.sw));
-      title.appendChild(document.createTextNode(c.title));
-      card.appendChild(title);
-      card.appendChild(el("div", "v", fmt(c.total(t))));
-      card.appendChild(el("div", "s", c.sub(t)));
-      card.addEventListener("click", function () { state.metric = c.key; renderCards(); renderChart(); });
-      box.appendChild(card);
-    });
-  }
-
-  function renderChart() {
-    var box = $("chart"); clear(box);
-    var legend = $("legend"); clear(legend);
-    var days = state.data.days, stack = state.data.stack, keys = SERIES[state.metric];
-    var vals = days.map(function (d, i) {
-      return keys.map(function (k) { return k === "ai" ? d.ai : stack[i][k]; });
-    });
-    var W = 1000, H = 210, L = 40, R = 10, T = 12, B = 26;
-    var max = Math.max(1, Math.max.apply(null, vals.map(function (v) { return v.reduce(function (a, b) { return a + b; }, 0); })));
-    var base = Math.pow(10, Math.floor(Math.log10(max / 4) || 0));
-    var tick = Math.max(1, [1, 2, 5, 10].map(function (m) { return m * base; }).filter(function (t) { return t * 4 >= max; })[0]);
-    var top = tick * 4, ph = H - T - B;
-    var s = svg("svg", {viewBox: "0 0 " + W + " " + H, preserveAspectRatio: "none", role: "img"});
-    for (var i = 0; i <= 4; i++) {
-      var y = T + ph * i / 4;
-      s.appendChild(svg("line", {x1: L, x2: W - R, y1: y, y2: y, stroke: "#1f1f23"}));
-      s.appendChild(svg("text", {x: L - 8, y: y + 4, fill: "#52525b", "font-size": 11, "text-anchor": "end"}, tick * (4 - i)));
-    }
-    var n = days.length, slot = (W - L - R) / n, bw = Math.min(46, slot * 0.55);
-    days.forEach(function (d, i) {
-      var x = L + slot * i + (slot - bw) / 2, y0 = T + ph;
-      vals[i].forEach(function (v, k) {
-        if (!v) return;
-        var h = ph * v / top;
-        y0 -= h;
-        var r = svg("rect", {x: x, y: y0, width: bw, height: h, fill: COLOR[keys[k]], rx: 2});
-        r.appendChild(svg("title", {}, d.date + " · " + (keys[k] === "ai" ? "AI 분석" : keys[k]) + " " + v));
-        s.appendChild(r);
-      });
-      s.appendChild(svg("text", {x: x + bw / 2, y: H - 8, fill: "#71717a", "font-size": 11, "text-anchor": "middle"}, d.date));
-    });
-    box.appendChild(s);
-    keys.forEach(function (k) {
-      var it = el("span");
-      var sw = el("span", "sw"); sw.style.background = COLOR[k];
-      it.appendChild(sw); it.appendChild(document.createTextNode(k === "ai" ? "AI 분석" : k));
-      legend.appendChild(it);
-    });
-  }
-
-  function barRow(label, count, total, color, cls) {
-    var b = el("div", "bar");
-    var l = el("div", "l");
-    l.appendChild(el("span", cls || "", label));
-    var pct = total ? Math.round(count * 100 / total) : 0;
-    l.appendChild(el("b", "", fmt(count) + (total ? "  ·  " + pct + "%" : "")));
-    b.appendChild(l);
-    var tr = el("div", "track"), f = el("div", "fill");
-    f.style.width = (total ? Math.max(count ? 2 : 0, count * 100 / total) : 0) + "%";
-    f.style.background = color;
-    tr.appendChild(f); b.appendChild(tr);
-    return b;
-  }
-
-  function renderDist() {
-    var box = $("dist"); clear(box);
-    var t = state.data.totals;
-    GRADES.forEach(function (g) { box.appendChild(barRow(g, t[g], t.files, g === "정상" ? "#71717a" : COLOR[g], "g" + gi(g))); });
-  }
-
-  function renderEngines() {
-    var box = $("engines"); clear(box);
-    var list = state.data.engines;
-    if (!list.length) { box.appendChild(el("div", "empty", "탐지가 없습니다")); return; }
-    var all = state.data.alerts_total;
-    list.forEach(function (p) { box.appendChild(barRow(p[0], p[1], all, p[0] === "AI" ? "#3b82f6" : "#a1a1aa")); });
-  }
-
-  function renderFindings() {
-    var box = $("findings"); clear(box);
-    var f = state.data.findings;
-    if (!f.length) { box.appendChild(el("div", "empty", "위험하거나 판단하지 못한 파일이 없습니다")); return; }
-    f.forEach(function (pair) {
-      var row = el("div", "li");
-      row.appendChild(el("span", "n", pair[0]));
-      row.appendChild(el("span", "c", pair[1]));
-      box.appendChild(row);
-    });
   }
 
   function tags(list) {
@@ -177,121 +63,212 @@
     return td;
   }
 
-  function alertTable(rows, compact) {
-    if (!rows.length) return el("div", "empty", "조건에 맞는 탐지가 없습니다");
+  function table(cols, rows, rowFn, emptyText) {
+    if (!rows.length) return el("div", "empty", emptyText);
     var tb = el("table"), head = el("tr");
-    var cols = compact ? [["시각", "11%"], ["파일", "24%"], ["근거", "41%"], ["엔진", "12%"], ["최종 결과", "12%"]]
-                       : [["시각", "10%"], ["파일", "19%"], ["폴더", "14%"], ["근거", "30%"], ["엔진", "11%"], ["AI", "7%"], ["최종 결과", "9%"]];
-    cols.forEach(function (c) { var th = el("th", "", c[0]); th.style.width = c[1]; head.appendChild(th); });
+    cols.forEach(function (c) { var th = el("th", c[2] || "", c[0]); th.style.width = c[1]; head.appendChild(th); });
     tb.appendChild(head);
-    rows.forEach(function (a) {
-      var tr = el("tr", "click");
-      tr.appendChild(el("td", "m", a.time));
-      tr.appendChild(el("td", "", a.name));
-      if (!compact) tr.appendChild(el("td", "m", a.root));
-      tr.appendChild(el("td", "", (a.found || []).join(" · ") || "찾은 것 없음"));
-      tr.appendChild(tags(a.engines));
-      if (!compact) tr.appendChild(el("td", "m", a.ai ? (a.ai.failed ? "실패" : (a.ai.grade || "-")) : "-"));
-      var g = el("td"); g.appendChild(sev(a.grade)); tr.appendChild(g);
-      tr.addEventListener("click", function () { openDrawer(a); });
-      tb.appendChild(tr);
-    });
+    rows.forEach(function (r) { tb.appendChild(rowFn(r)); });
     return tb;
   }
 
-  function renderRecent() {
-    var box = $("recent"); clear(box);
-    box.appendChild(alertTable(state.data.alerts.slice(0, 8), true));
+  function alertRow(a, compact) {
+    var tr = el("tr", "click");
+    tr.appendChild(el("td", "m", a.time));
+    tr.appendChild(el("td", "", a.name));
+    if (!compact) tr.appendChild(el("td", "m", a.root));
+    tr.appendChild(el("td", "", (a.found || []).join(" · ") || "찾은 것 없음"));
+    tr.appendChild(tags(a.engines));
+    var g = el("td"); g.appendChild(sev(a.grade)); tr.appendChild(g);
+    tr.addEventListener("click", function () { openReport(a); });
+    return tr;
+  }
+  function alertTable(rows, compact, empty) {
+    var cols = compact ? [["시각", "13%"], ["파일", "25%"], ["근거", "38%"], ["엔진", "12%"], ["최종 결과", "12%"]]
+                       : [["시각", "11%"], ["파일", "20%"], ["폴더", "16%"], ["근거", "30%"], ["엔진", "11%"], ["최종 결과", "12%"]];
+    return table(cols, rows, function (a) { return alertRow(a, compact); }, empty || "탐지가 없습니다");
   }
 
+  // 홈
+  function renderHome() {
+    var d = state.data, dash = d.dashboard, latest = dash.latest, t = dash.totals;
+    var risky = latest ? (latest.summary ? (latest.summary["악성"] || 0) + (latest.summary["의심"] || 0) : countLatest(latest)) : 0;
+    var waiting = d.review_waiting.length;
+    var hero = $("hero"), cls, icon, title, sub;
+    if (!latest) { cls = ""; icon = "?"; title = "아직 검사하지 않았습니다"; sub = "빠른 검사로 내 Downloads 폴더부터 확인해 보세요"; }
+    else if (risky) { cls = "bad"; icon = "!"; title = "위험 파일 " + risky + "개를 찾았습니다"; sub = "검사 기록에서 근거를 보고 격리하세요 · 마지막 검사 " + latest.scanned_at; }
+    else if (waiting) { cls = "warn"; icon = "?"; title = "확인할 파일이 " + waiting + "개 있습니다"; sub = "정상으로 넘기지 않은 파일입니다. 검토 대기에서 판정하세요"; }
+    else { cls = "ok"; icon = "✓"; title = "보호 중"; sub = "마지막 검사 " + latest.scanned_at + " · 위험 파일 없음"; }
+    hero.className = "hero " + cls; $("hero-icon").textContent = icon; $("hero-t").textContent = title; $("hero-s").textContent = sub;
+
+    $("home-watch").textContent = state.watch.running ? "켜짐" : "꺼짐";
+    $("home-watch").className = "pill" + (state.watch.running ? " on" : "");
+    $("home-watch-s").textContent = state.watch.running ? watchFolderText() : "꺼져 있으면 새 파일을 바로 검사하지 않습니다";
+
+    var s = dash.status, eng = clear($("engines"));
+    eng.appendChild(stat("악성 해시", s ? fmt(s.hashes) + "개" : "-", s && s.feed_updated ? "갱신 " + s.feed_updated : "MalwareBazaar 목록 없음", s ? s.hashes > 0 : undefined, true));
+    eng.appendChild(stat("YARA 규칙", s && s.rules ? fmt(s.rules) + "개" : "없음", "패턴 검사", s ? !!s.rules : undefined, true));
+    eng.appendChild(stat("ML 모델", s && s.ml ? "준비됨" : "없음", s && s.ml ? "실행 파일 채점" : "ML 판정 생략", s ? !!s.ml : undefined, true));
+    eng.appendChild(stat("AI 분석", settings.llm ? "기본 켜짐" : "기본 꺼짐", "로컬 Ollama · 애매한 파일만", settings.llm ? true : undefined, true));
+
+    var c = clear($("counts"));
+    c.appendChild(stat("검사한 파일", fmt(t.files), "최근 " + dash.period + "일 · 검사 " + t.scans + "번"));
+    c.appendChild(stat("위험 파일", fmt(t["악성"] + t["의심"]), "악성 " + t["악성"] + " · 의심 " + t["의심"]));
+    c.appendChild(stat("격리함", fmt(d.quarantine.length), "복구 가능"));
+    c.appendChild(stat("검토 대기", fmt(waiting), "판정 기다림"));
+    var box = clear($("home-recent"));
+    box.appendChild(alertTable(dash.alerts.slice(0, 6), true, "최근 탐지가 없습니다"));
+  }
+  function countLatest(latest) {
+    return (latest.items || []).filter(function (i) { return i.grade === "악성" || i.grade === "의심"; }).length;
+  }
+
+  // 검사
+  function homeDirs() { return call("home_dirs").then(function (s) { return JSON.parse(s); }, function () { return {}; }); }
+  function renderPresets() {
+    var box = clear($("presets"));
+    homeDirs().then(function (dirs) {
+      [["다운로드", dirs.downloads], ["바탕 화면", dirs.desktop], ["문서", dirs.documents]].forEach(function (p) {
+        if (!p[1]) return;
+        var b = el("button", "small", p[0]);
+        b.addEventListener("click", function () { $("folder").value = p[1]; });
+        box.appendChild(b);
+      });
+    });
+  }
+  function runScan(folder) {
+    if (state.busy) return;
+    folder = (folder || "").trim();
+    if (!folder) { $("scan-msg").textContent = "검사할 폴더를 적어 주세요"; return; }
+    state.busy = true;
+    var btns = [$("go"), $("quick")];
+    btns.forEach(function (b) { b.disabled = true; });
+    $("go").textContent = "검사 중…"; $("quick").textContent = "검사 중…";
+    $("scan-msg").textContent = "검사 중입니다. 파일이 많으면 몇 분 걸릴 수 있습니다";
+    var llm = state.view === "scan" ? $("usellm").checked : settings.llm;
+    withState(call("scan", {folder: folder, llm: llm, days: Number(settings.days)})).then(function () {
+      state.lastScan = state.data.dashboard.latest;
+      $("scan-msg").textContent = "";
+      toast("검사를 마쳤습니다");
+      renderView();
+    }, function (e) { $("scan-msg").textContent = String(e); toast(String(e), true); }).then(function () {
+      state.busy = false;
+      btns.forEach(function (b) { b.disabled = false; });
+      $("go").textContent = "검사 시작"; $("quick").textContent = "빠른 검사";
+    });
+  }
+  function renderScan() {
+    var latest = state.lastScan;
+    $("scan-result").hidden = !latest;
+    if (!latest) return;
+    $("scan-when").textContent = latest.root + " · " + latest.scanned_at;
+    var items = latest.items || [], c = clear($("scan-counts"));
+    GRADES.forEach(function (g) {
+      c.appendChild(stat(g, fmt(items.filter(function (i) { return i.grade === g; }).length) + "개"));
+    });
+    var bad = items.filter(function (i) { return i.grade !== "정상"; });
+    clear($("scan-list")).appendChild(table([["파일", "30%"], ["근거", "50%"], ["결과", "20%"]], bad, function (i) {
+      var tr = el("tr", "click");
+      tr.appendChild(el("td", "", i.name));
+      tr.appendChild(el("td", "", (i.found || []).join(" · ") || "찾은 것 없음"));
+      var g = el("td"); g.appendChild(sev(i.grade)); tr.appendChild(g);
+      tr.addEventListener("click", function () { openReport(i); });
+      return tr;
+    }, "정상이 아닌 파일이 없습니다"));
+  }
+
+  // 실시간 보호
+  function watchFolderText() {
+    var f = state.watch.folders && state.watch.folders.length ? state.watch.folders : (settings.folders.length ? settings.folders : ["내 Downloads"]);
+    return "감시 중인 폴더: " + f.join(", ");
+  }
+  function renderProtect() {
+    var on = state.watch.running;
+    $("watch-toggle").setAttribute("aria-checked", on ? "true" : "false");
+    $("watch-folders").textContent = on ? watchFolderText() : "감시할 폴더: " + (settings.folders.length ? settings.folders.join(", ") : "내 Downloads") + " (설정에서 바꿈)";
+    $("watch-q").checked = !!settings.watchQuarantine;
+    $("sbx-pill").textContent = state.data.sandbox_ready ? "준비됨" : "VM 설정 필요";
+    $("sbx-pill").className = "pill" + (state.data.sandbox_ready ? " on" : "");
+    var box = clear($("watch-log")), lines = state.data.watch_log;
+    if (!lines.length) { box.appendChild(el("div", "empty", "아직 감시 기록이 없습니다")); return; }
+    var log = el("div", "log");
+    lines.forEach(function (l) {
+      log.appendChild(el("div", / \| (악성|의심) \| /.test(l) ? "bad" : / \| 검토 필요 \| |미끼|버림/.test(l) ? "warn" : "", l));
+    });
+    box.appendChild(log);
+  }
+  function setWatch(s) {
+    state.watch = JSON.parse(s);
+    $("nav-protect").textContent = state.watch.running ? "켜짐" : "";
+    $("nav-protect").className = "cnt" + (state.watch.running ? " on" : "");
+    if (state.data) renderView();
+  }
+  function toggleWatch() {
+    var btn = $("watch-toggle"); btn.disabled = true; $("watch-msg").hidden = true;
+    var p = state.watch.running ? call("watch_stop") : call("watch_start", {folders: settings.folders, quarantine: !!settings.watchQuarantine});
+    p.then(setWatch, function (e) { $("watch-msg").textContent = String(e); $("watch-msg").hidden = false; })
+      .then(function () { btn.disabled = false; });
+  }
+
+  // 검사 기록·리포트
   function filtered() {
     var q = state.query.toLowerCase();
-    return state.data.alerts.filter(function (a) {
+    return state.data.dashboard.alerts.filter(function (a) {
       if (state.grade !== "all" && a.grade !== state.grade) return false;
       if (state.scan !== null && a.scan !== state.scan) return false;
-      if (!q) return true;
-      return [a.name, a.root].concat(a.found || []).join(" ").toLowerCase().indexOf(q) >= 0;
+      return !q || [a.name, a.root].concat(a.found || []).join(" ").toLowerCase().indexOf(q) >= 0;
     });
   }
-
-  function chip(label, count, on, onclick) {
-    var c = el("span", "chip" + (on ? " on" : ""));
-    c.appendChild(document.createTextNode(label));
+  function chip(label, count, on, fn) {
+    var c = el("button", "chip" + (on ? " on" : ""), label);
     if (count !== null) c.appendChild(el("b", "", count));
-    c.addEventListener("click", onclick);
+    c.addEventListener("click", fn);
     return c;
   }
-
-  function renderAlerts() {
-    var tools = $("tools"); clear(tools);
-    var all = state.data.alerts.filter(function (a) { return state.scan === null || a.scan === state.scan; });
-    tools.appendChild(chip("전체", all.length, state.grade === "all", function () { state.grade = "all"; renderAlerts(); }));
+  function renderHistory() {
+    var dash = state.data.dashboard, tools = clear($("tools"));
+    var all = dash.alerts.filter(function (a) { return state.scan === null || a.scan === state.scan; });
+    tools.appendChild(chip("전체", all.length, state.grade === "all", function () { state.grade = "all"; renderHistory(); }));
     ["악성", "의심", "검토 필요"].forEach(function (g) {
-      var n = all.filter(function (a) { return a.grade === g; }).length;
-      tools.appendChild(chip(g, n, state.grade === g, function () { state.grade = g; renderAlerts(); }));
+      tools.appendChild(chip(g, all.filter(function (a) { return a.grade === g; }).length, state.grade === g, function () { state.grade = g; renderHistory(); }));
     });
     if (state.scan !== null) {
-      var sc = state.data.scans.filter(function (s) { return s.id === state.scan; })[0];
-      tools.appendChild(chip("검사 " + (sc ? sc.time : "") + "  ×", null, true, function () { state.scan = null; renderAlerts(); }));
+      var sc = dash.scans.filter(function (s) { return s.id === state.scan; })[0];
+      tools.appendChild(chip("검사 " + (sc ? sc.time : "") + "  ×", null, true, function () { state.scan = null; renderHistory(); }));
     }
-    var input = el("input");
-    input.type = "text"; input.placeholder = "파일 이름·근거 검색"; input.value = state.query;
-    input.addEventListener("input", function () {
-      state.query = input.value;
-      var t = $("alerttable"); clear(t); t.appendChild(alertTable(filtered(), false));
-    });
+    var input = el("input"); input.type = "text"; input.placeholder = "파일 이름·근거 검색"; input.value = state.query;
+    input.addEventListener("input", function () { state.query = input.value; clear($("alerts")).appendChild(alertTable(filtered(), false, "조건에 맞는 탐지가 없습니다")); });
     tools.appendChild(input);
-    var t = $("alerttable"); clear(t); t.appendChild(alertTable(filtered(), false));
-    var d = state.data;
-    $("alertnote").textContent = "정상이 아닌 파일만 모았습니다. 최근 " + d.period + "일" +
-      (d.alerts_total > d.alerts.length ? ", 최근 " + d.alerts.length + "개만 표시 (전체 " + d.alerts_total + "개)" : "") + ".";
-  }
-
-  function renderScans() {
-    var box = $("scantable"); clear(box);
-    var list = state.data.scans;
-    if (!list.length) { box.appendChild(el("div", "empty", "아직 검사 기록이 없습니다")); return; }
-    var tb = el("table"), head = el("tr");
-    [["시각", "12%", ""], ["폴더", "40%", ""], ["파일", "8%", "num"], ["악성", "8%", "num"], ["의심", "8%", "num"], ["검토 필요", "10%", "num"], ["AI 분석", "14%", ""]]
-      .forEach(function (c) { var th = el("th", c[2], c[0]); th.style.width = c[1]; head.appendChild(th); });
-    tb.appendChild(head);
-    list.forEach(function (s) {
+    clear($("alerts")).appendChild(alertTable(filtered(), false, "조건에 맞는 탐지가 없습니다"));
+    clear($("scans")).appendChild(table([["시각", "13%"], ["폴더", "37%"], ["파일", "9%", "num"], ["악성", "8%", "num"], ["의심", "8%", "num"], ["검토 필요", "11%", "num"], ["AI 분석", "14%"]], dash.scans, function (s) {
       var tr = el("tr", "click");
-      tr.appendChild(el("td", "m", s.time));
-      tr.appendChild(el("td", "", s.root));
-      tr.appendChild(el("td", "num", fmt(s.total)));
+      tr.appendChild(el("td", "m", s.time)); tr.appendChild(el("td", "", s.root)); tr.appendChild(el("td", "num", fmt(s.total)));
       tr.appendChild(el("td", "num" + (s.summary["악성"] ? " g0" : ""), s.summary["악성"]));
       tr.appendChild(el("td", "num" + (s.summary["의심"] ? " g1" : ""), s.summary["의심"]));
       tr.appendChild(el("td", "num" + (s.summary["검토 필요"] ? " g2" : ""), s.summary["검토 필요"]));
       tr.appendChild(el("td", "m", s.llm ? "켜짐 · " + s.ai + "개" : "꺼짐"));
-      tr.addEventListener("click", function () { state.scan = s.id; state.grade = "all"; show("alerts"); });
-      tb.appendChild(tr);
-    });
-    box.appendChild(tb);
+      tr.addEventListener("click", function () { state.scan = s.id; state.grade = "all"; renderHistory(); window.scrollTo(0, 0); });
+      return tr;
+    }, "아직 검사 기록이 없습니다"));
   }
 
-  function step(title, value, list, valueClass) {
+  function step(title, value, list, cls) {
     var s = el("div", "step");
     s.appendChild(el("div", "k", title));
-    if (value) s.appendChild(el("div", "val " + (valueClass || ""), value));
-    if (list && list.length) {
-      var ul = el("ul");
-      list.forEach(function (v) { ul.appendChild(el("li", "", v)); });
-      s.appendChild(ul);
-    }
+    if (value) s.appendChild(el("div", "val " + (cls || ""), value));
+    if (list && list.length) { var ul = el("ul"); list.forEach(function (v) { ul.appendChild(el("li", "", v)); }); s.appendChild(ul); }
     return s;
   }
-
-  function openDrawer(it) {
-    var d = $("drawer"); clear(d);
-    var x = el("button", "x", "×");
+  function openReport(it) {
+    var d = clear($("drawer"));
+    var x = el("button", "x", "×"); x.setAttribute("aria-label", "닫기");
     x.addEventListener("click", function () { d.className = "drawer"; });
     d.appendChild(x);
     var b = el("span", "badge"); b.appendChild(sev(it.grade)); d.appendChild(b);
     d.appendChild(el("h3", "", it.name));
     d.appendChild(el("div", "path", it.path));
     if (it.time) {
-      var meta = el("div", "meta", "검사 " + it.time + "  ");
+      var meta = el("div", "path", "검사 " + it.time + "  ");
       (it.engines || []).forEach(function (e) { meta.appendChild(el("span", "tag" + (e === "AI" ? " ai" : ""), e)); });
       d.appendChild(meta);
     }
@@ -301,58 +278,169 @@
       if (it.ai.failed) d.appendChild(step("AI 분석 결과", "끝내지 못함", ["그래서 정상으로 처리하지 않았습니다"]));
       else d.appendChild(step("AI 분석 결과" + (it.ai.cached ? " (이전 분석 재사용)" : ""), it.ai.grade || "알 수 없음", it.ai.reasons));
     }
-    d.appendChild(step("최종 결과", it.grade, [it.headline].concat(it.notes || []), "g" + gi(it.grade)));
-    d.appendChild(el("div", "act", it.action));
+    var det = it.sha256 && state.data && state.data.detonations ? state.data.detonations[it.sha256] : null;
+    if (det) {
+      var seen = det.reasons.concat(det.signals);
+      d.appendChild(step("샌드박스 실행 결과 (" + det.ran_at + ", " + det.seconds + "초" + (det.started ? "" : ", 실행 안 됨") + ")", det.grade,
+        seen.length ? seen : ["아무 행위도 보이지 않았습니다. VM을 알아채고 가만히 있었을 수 있어 등급은 낮추지 않았습니다"], "g" + gi(det.grade)));
+    }
+    d.appendChild(step("최종 결과", it.grade, [it.headline].concat(it.notes || []).filter(Boolean), "g" + gi(it.grade)));
+    if (it.action) d.appendChild(el("div", "actbox", it.action));
     var resp = el("div", "resp");
-    var q = el("button", "ghost", "격리 (준비 중)"); q.disabled = true;
-    var r = el("button", "ghost", "검토 대기로 보내기 (6주차)"); r.disabled = true;
-    resp.appendChild(q); resp.appendChild(r); d.appendChild(resp);
+    if (it.grade !== "정상" && it.path) {
+      var q = el("button", "danger", "격리");
+      q.addEventListener("click", function () {
+        q.disabled = true;
+        withState(call("quarantine_add", {path: it.path, days: Number(settings.days)})).then(function () {
+          toast("격리했습니다: " + it.name); d.className = "drawer";
+        }, function (e) { toast(String(e), true); q.disabled = false; });
+      });
+      resp.appendChild(q);
+    }
+    if (it.grade !== "정상" && /\.(exe|com|scr|bat|cmd|ps1|vbs|js|msi)$/i.test(it.path || "")) {
+      var sb = el("button", "", det ? "샌드박스에서 다시 실행" : "샌드박스에서 실행");
+      sb.addEventListener("click", function () {
+        if (!state.data.sandbox_ready) { toast("샌드박스 VM이 설정되지 않았습니다 (실시간 보호 화면 참고)", true); return; }
+        sb.disabled = true; sb.textContent = "VM에서 실행 중… (2~4분)";
+        withState(call("detonate", {path: it.path, days: Number(settings.days)})).then(function () {
+          toast("샌드박스 실행을 마쳤습니다"); openReport(it);
+        }, function (e) { toast(String(e), true); sb.disabled = false; sb.textContent = "샌드박스에서 실행"; });
+      });
+      resp.appendChild(sb);
+    }
+    var r = el("button", "", "검토 대기 보기");
+    r.addEventListener("click", function () { show("review"); });
+    resp.appendChild(r);
+    d.appendChild(resp);
     d.className = "drawer open";
+  }
+
+  // 격리함
+  function renderQuarantine() {
+    clear($("quar")).appendChild(table([["격리한 때", "14%"], ["파일", "22%"], ["원래 자리", "34%"], ["이유", "20%"], ["", "10%"]], state.data.quarantine, function (q) {
+      var tr = el("tr");
+      tr.appendChild(el("td", "m", when(q.at))); tr.appendChild(el("td", "", q.name));
+      var p = el("td", "m", q.path); p.title = q.path; tr.appendChild(p);
+      tr.appendChild(el("td", "", q.broken ? "기록 파일 손상" : q.reason));
+      var td = el("td", "act");
+      if (!q.broken) {
+        var b = el("button", "small", "복구");
+        b.addEventListener("click", function () {
+          if (!b.classList.contains("danger")) {
+            b.classList.add("danger"); b.textContent = "정말 복구";
+            toast("위험한 파일이면 다시 실행될 수 있습니다. 한 번 더 누르면 복구합니다");
+            return;
+          }
+          b.disabled = true;
+          withState(call("quarantine_restore", {id: q.id, days: Number(settings.days)})).then(function () { toast("복구했습니다: " + q.name); },
+            function (e) { toast(String(e), true); b.disabled = false; });
+        });
+        td.appendChild(b);
+      }
+      tr.appendChild(td);
+      return tr;
+    }, "격리한 파일이 없습니다"));
+  }
+
+  // 검토 대기
+  function decide(sha, verdict, btns) {
+    btns.forEach(function (b) { b.disabled = true; });
+    withState(call("review_decide", {sha: sha, verdict: verdict, days: Number(settings.days)})).then(function () { toast(verdict + "으로 판정했습니다"); },
+      function (e) { toast(String(e), true); btns.forEach(function (b) { b.disabled = false; }); });
+  }
+  function renderReview() {
+    clear($("waiting")).appendChild(table([["파일", "22%"], ["등급", "11%"], ["근거", "37%"], ["본 횟수", "9%", "num"], ["", "21%"]], state.data.review_waiting, function (r) {
+      var tr = el("tr");
+      tr.appendChild(el("td", "", r.name));
+      var g = el("td"); g.appendChild(sev(r.grade)); tr.appendChild(g);
+      var rs = el("td", "reasons", r.reasons.join(" · ")); tr.appendChild(rs);
+      tr.appendChild(el("td", "num", r.count + "번"));
+      var td = el("td", "act"), ok = el("button", "small", "정상"), bad = el("button", "small danger", "악성");
+      ok.addEventListener("click", function () { decide(r.sha, "정상", [ok, bad]); });
+      bad.addEventListener("click", function () { decide(r.sha, "악성", [ok, bad]); });
+      td.appendChild(ok); td.appendChild(document.createTextNode(" ")); td.appendChild(bad);
+      tr.appendChild(td);
+      return tr;
+    }, state.data.review_error ? "검토 기록을 읽지 못했습니다" : "검토할 파일이 없습니다"));
+    clear($("decided")).appendChild(table([["파일", "30%"], ["판정", "14%"], ["판정한 때", "20%"], ["기록", "20%"], ["", "16%"]], state.data.review_decided, function (r) {
+      var tr = el("tr");
+      tr.appendChild(el("td", "", r.name));
+      var g = el("td"); g.appendChild(sev(r.decision)); tr.appendChild(g);
+      tr.appendChild(el("td", "m", when(r.decided_at)));
+      tr.appendChild(el("td", r.log_ok ? "m" : "g0", r.log_ok ? "로그와 같음" : "로그와 안 맞음"));
+      var td = el("td", "act"), u = el("button", "small", "되돌리기");
+      u.addEventListener("click", function () {
+        u.disabled = true;
+        withState(call("review_undo", {sha: r.sha, days: Number(settings.days)})).then(function () { toast("대기열로 되돌렸습니다"); },
+          function (e) { toast(String(e), true); u.disabled = false; });
+      });
+      td.appendChild(u); tr.appendChild(td);
+      return tr;
+    }, "판정한 파일이 없습니다"));
+  }
+
+  // 설정
+  function renderSettings() {
+    $("set-folders").value = settings.folders.join("\n");
+    $("set-llm").checked = !!settings.llm;
+    $("set-days").value = String(settings.days);
+  }
+
+  function renderView() {
+    var v = state.view;
+    if (v === "home") renderHome();
+    else if (v === "scan") renderScan();
+    else if (v === "protect") renderProtect();
+    else if (v === "history") renderHistory();
+    else if (v === "quarantine") renderQuarantine();
+    else if (v === "review") renderReview();
+    else if (v === "settings") renderSettings();
   }
 
   function render(data) {
     state.data = data;
-    var latest = data.latest;
-    $("where").textContent = latest ? latest.root + " · 마지막 검사 " + latest.scanned_at : "검사 기록 없음";
-    $("period").textContent = "최근 " + data.period + "일";
-    $("llm").textContent = "AI 분석: " + (latest && latest.llm ? "켜짐 (로컬 Ollama)" : "꺼짐");
-    $("navcnt").textContent = data.alerts_total || "";
-    renderStatus(); renderCards(); renderChart(); renderDist(); renderEngines(); renderFindings(); renderRecent();
-    if (state.view !== "overview") show(state.view);
+    var dash = data.dashboard, latest = dash.latest;
+    $("sub").textContent = latest ? "마지막 검사 " + latest.scanned_at + " · " + latest.root : "검사 기록 없음";
+    $("nav-history").textContent = dash.alerts_total || "";
+    $("nav-quarantine").textContent = data.quarantine.length || "";
+    $("nav-review").textContent = data.review_waiting.length || "";
+    renderView();
   }
 
-  Array.prototype.forEach.call(document.querySelectorAll(".menu[data-view]"), function (m) {
-    m.addEventListener("click", function () {
-      if (m.getAttribute("data-view") === "alerts") state.scan = null;
-      show(m.getAttribute("data-view"));
-    });
+  Array.prototype.forEach.call(document.querySelectorAll(".menu"), function (m) {
+    m.addEventListener("click", function () { if (m.getAttribute("data-view") === "history") state.scan = null; show(m.getAttribute("data-view")); });
   });
-  $("more").addEventListener("click", function () { state.scan = null; state.grade = "all"; show("alerts"); });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-go]"), function (m) {
+    m.addEventListener("click", function () { show(m.getAttribute("data-go")); });
+  });
+  $("refresh").addEventListener("click", function () { load(); call("watch_status").then(setWatch, function () { }); });
+  $("go").addEventListener("click", function () { runScan($("folder").value); });
+  $("folder").addEventListener("keydown", function (e) { if (e.key === "Enter") runScan($("folder").value); });
+  $("quick").addEventListener("click", function () { homeDirs().then(function (d) { if (d.downloads) runScan(d.downloads); else toast("Downloads 폴더를 찾지 못했습니다", true); }); });
+  $("watch-toggle").addEventListener("click", toggleWatch);
+  $("watch-q").addEventListener("change", function () { settings.watchQuarantine = $("watch-q").checked; saveSettings(); if (state.watch.running) toast("다음에 감시를 켤 때부터 적용됩니다"); });
+  $("set-save").addEventListener("click", function () {
+    settings.folders = $("set-folders").value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+    settings.llm = $("set-llm").checked;
+    settings.days = Number($("set-days").value) || 7;
+    saveSettings();
+    $("set-msg").textContent = "저장했습니다";
+    $("usellm").checked = settings.llm;
+    load();
+  });
 
-  function fail(msg) { $("where").textContent = ""; $("where").appendChild(el("span", "err", msg)); }
-
-  var embedded = $("aidr-data");
-  if (embedded) { render(JSON.parse(embedded.textContent)); return; }
-  var tauri = window.__TAURI__ && window.__TAURI__.core;
-  if (!tauri) { fail("데이터가 없습니다"); return; }
+  if (!tauri) { $("hero-t").textContent = "AIDR 앱에서 열어 주세요"; return; }
   // --confirm <요청 ID>로 켜졌으면 확인 창으로 (실행 전 확인, 7주차)
   tauri.invoke("confirm_id").then(function (id) {
-    if (id) location.replace("confirm.html?id=" + encodeURIComponent(id));
-    else start();
+    if (id) { location.replace("confirm.html?id=" + encodeURIComponent(id)); return; }
+    start();
   }, start);
 
   function start() {
-  $("scanbox").hidden = false;
-  tauri.invoke("history").then(function (s) { render(JSON.parse(s)); }, function () { fail("검사 기록을 불러오지 못했습니다"); });
-  $("go").addEventListener("click", function () {
-    var folder = $("folder").value.trim();
-    if (!folder) return;
-    var btn = $("go"); btn.disabled = true; btn.textContent = "검사 중…";
-    tauri.invoke("scan", {folder: folder, llm: $("usellm").checked}).then(function (s) {
-      render(JSON.parse(s));
-    }, function () { fail("검사하지 못했습니다. 폴더 경로를 확인하세요"); }).then(function () {
-      btn.disabled = false; btn.textContent = "검사 시작";
-    });
-  });
+    $("usellm").checked = !!settings.llm;
+    renderPresets();
+    show("home");
+    load();
+    call("watch_status").then(setWatch, function () { });
   }
 })();

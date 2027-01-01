@@ -1,104 +1,85 @@
-<!DOCTYPE html><html lang=ko><head><meta charset=utf-8><title>AIDR</title><style>
-*{box-sizing:border-box}[hidden]{display:none!important}
-body{margin:0;background:#09090b;color:#e4e4e7;font:13px/1.5 system-ui,-apple-system,"Segoe UI","Malgun Gothic",sans-serif}
-.app{display:flex;min-height:100vh}
-nav{width:208px;flex:none;border-right:1px solid #1f1f23;padding:14px 10px;display:flex;flex-direction:column;gap:2px;background:#0b0b0d}
-.brand{font-weight:700;font-size:16px;padding:4px 10px 16px;letter-spacing:.3px}.brand span{color:#71717a;font-weight:400;font-size:12px;margin-left:6px}
-.sect{color:#52525b;font-size:11px;padding:10px 10px 4px}
-.menu{padding:7px 10px;border-radius:6px;color:#a1a1aa;cursor:pointer;display:flex;justify-content:space-between}.menu:hover{background:#141417}
-.menu.on{background:#18181b;color:#fafafa}.menu.off{color:#52525b;cursor:default}.menu.off:hover{background:none}
-.menu small{color:#52525b}.menu .cnt{color:#a1a1aa;font-size:11px;background:#1f1f23;border-radius:9px;padding:0 7px}
-.navfoot{margin-top:auto;padding:10px;color:#71717a;font-size:12px;border-top:1px solid #1f1f23}
-main{flex:1;min-width:0}
-header{display:flex;align-items:center;gap:12px;padding:10px 22px;border-bottom:1px solid #1f1f23;min-height:54px}
-header h1{font-size:15px;margin:0;font-weight:600}header .where{color:#71717a;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scan{display:flex;gap:8px;align-items:center}.scan input[type=text]{width:280px;background:#111113;border:1px solid #27272a;color:#eee;border-radius:6px;padding:6px 10px}
-button{background:#e4e4e7;color:#09090b;border:0;border-radius:6px;padding:6px 14px;font:inherit;font-weight:600;cursor:pointer}
-button:disabled{opacity:.45;cursor:default}button.ghost{background:#18181b;color:#a1a1aa;border:1px solid #27272a;font-weight:500}
-.pill{border:1px solid #27272a;border-radius:6px;padding:5px 10px;color:#a1a1aa;white-space:nowrap}
-.wrap{padding:18px 22px;display:flex;flex-direction:column;gap:14px}
-.panel{border:1px solid #1f1f23;border-radius:10px;background:#0c0c0e;min-width:0}
-.ph{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid #1f1f23;color:#71717a;font-size:12px}.ph b{color:#e4e4e7;font-size:13px}
-.ph a{color:#a1a1aa;cursor:pointer}.ph a:hover{color:#fafafa}
-.status{display:grid;grid-template-columns:repeat(5,1fr)}
-.st{padding:10px 14px;border-right:1px solid #1f1f23;min-width:0}.st:last-child{border-right:0}.st .t{color:#71717a;font-size:11px}
-.st .v{font-weight:600;margin-top:2px;display:flex;align-items:center;gap:6px}.st .s{color:#52525b;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dot{width:7px;height:7px;border-radius:50%;background:#52525b;display:inline-block}.dot.ok{background:#22c55e}.dot.bad{background:#ef4444}
-.cards{display:grid;grid-template-columns:repeat(4,1fr)}
-.card{padding:13px 16px;border-right:1px solid #1f1f23;cursor:pointer}.card:last-child{border-right:0}
-.card.on{background:#131316;box-shadow:inset 0 -2px 0 #e4e4e7}.card .t{color:#a1a1aa;font-size:12px;display:flex;align-items:center;gap:6px}
-.card .v{font-size:28px;font-weight:600;margin-top:2px}.card .s{color:#71717a;font-size:12px}
-.sw{width:8px;height:8px;border-radius:2px;display:inline-block;flex:none}
-.c0{background:#ef4444}.c1{background:#f97316}.c2{background:#eab308}.c3{background:#3f3f46}.cai{background:#3b82f6}
-.g0{color:#f87171}.g1{color:#fb923c}.g2{color:#facc15}.g3{color:#71717a}
-.chartrow{display:grid;grid-template-columns:1fr 260px;border-top:1px solid #1f1f23}
-.chart{padding:10px 14px 4px;min-width:0}.chart svg{width:100%;height:210px;display:block}
-.legend{display:flex;gap:12px;color:#71717a;font-size:11px;padding:0 14px 8px}.legend span{display:flex;align-items:center;gap:5px}
-.dist{border-left:1px solid #1f1f23;padding:12px 14px}.dist .k{color:#71717a;font-size:11px;margin-bottom:8px}
-.bar{margin:8px 0}.bar .l{display:flex;justify-content:space-between;font-size:12px;color:#a1a1aa}.bar .l b{color:#e4e4e7;font-weight:500}
-.track{height:6px;background:#18181b;border-radius:3px;margin-top:4px;overflow:hidden}.fill{height:100%;border-radius:3px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.list{padding:4px 14px 8px}.li{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #151518}.li:last-child{border-bottom:0}
-.li .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d4d4d8}.li .c{color:#a1a1aa}
-table{width:100%;border-collapse:collapse;table-layout:fixed}
-th{text-align:left;color:#71717a;font-weight:500;font-size:11px;padding:8px 10px;border-bottom:1px solid #1f1f23}
-td{padding:8px 10px;border-bottom:1px solid #151518;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d4d4d8}
-tr.click{cursor:pointer}tr.click:hover td{background:#121215}td.m{color:#71717a}td.num{text-align:right;font-variant-numeric:tabular-nums}th.num{text-align:right}
-.sev{display:inline-flex;align-items:center;gap:6px}.tag{display:inline-block;font-size:11px;color:#a1a1aa;border:1px solid #27272a;border-radius:4px;padding:0 6px;margin-right:4px}
-.tag.ai{color:#93c5fd;border-color:#1e3a5f}
-.tools{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid #1f1f23;flex-wrap:wrap}
-.chip{border:1px solid #27272a;border-radius:14px;padding:3px 11px;color:#a1a1aa;cursor:pointer;display:flex;align-items:center;gap:6px}
-.chip.on{background:#e4e4e7;color:#09090b;border-color:#e4e4e7}.chip b{font-weight:600}
-.tools input{margin-left:auto;width:240px;background:#111113;border:1px solid #27272a;color:#eee;border-radius:6px;padding:5px 10px}
-.empty{color:#52525b;padding:16px}
-.drawer{position:fixed;top:0;right:0;width:440px;height:100vh;background:#0c0c0e;border-left:1px solid #27272a;padding:18px 20px;overflow:auto;display:none;box-shadow:-12px 0 30px rgba(0,0,0,.5)}
-.drawer.open{display:block}.drawer h3{margin:8px 0 2px;word-break:break-all;font-size:15px}.drawer .path{color:#71717a;font-size:12px;word-break:break-all}
-.drawer .meta{color:#71717a;font-size:12px;margin:8px 0}
-.badge{display:inline-flex;align-items:center;font-size:12px;font-weight:600;padding:2px 8px;border-radius:4px;background:#18181b}
-.step{border-top:1px solid #1f1f23;padding:8px 0}.step .k{color:#71717a;font-size:11px}.step .val{font-weight:600}
-.step ul{margin:4px 0 0;padding-left:18px;color:#d4d4d8}.act{margin-top:10px;background:#131316;border-radius:6px;padding:8px 10px;color:#d4d4d8}
-.resp{display:flex;gap:8px;margin-top:12px}
-.note{color:#52525b;font-size:12px;margin:0}.x{float:right;background:none;color:#71717a;padding:0 4px;font-size:18px}
-.err{color:#f87171}
-</style></head><body>
+<!DOCTYPE html><html lang=ko><head><meta charset=utf-8><title>AIDR</title><link rel=stylesheet href=app.css></head><body>
 <div class=app>
-<nav><div class=brand>AIDR<span>백신</span></div>
-<div class=sect>모니터링</div>
-<div class="menu on" data-view=overview>개요</div>
-<div class=menu data-view=alerts>탐지<span class=cnt id=navcnt></span></div>
-<div class=menu data-view=scans>검사 기록</div>
-<div class=sect>대응</div>
-<div class="menu off">격리함<small>준비 중</small></div><div class="menu off">검토 대기<small>6주차</small></div>
-<div class=sect>관리</div>
-<div class="menu off">설정<small>준비 중</small></div>
-<div class=navfoot id=llm></div></nav>
+<nav>
+<div class=brand><img src=logo-wordmark.png alt="AIDR"></div>
+<button class=menu data-view=home><span class=ic>⌂</span>홈</button>
+<button class=menu data-view=scan><span class=ic>⌕</span>검사</button>
+<button class=menu data-view=protect><span class=ic>◉</span>실시간 보호<span class=cnt id=nav-protect></span></button>
+<button class=menu data-view=history><span class=ic>☰</span>검사 기록·리포트<span class=cnt id=nav-history></span></button>
+<button class=menu data-view=quarantine><span class=ic>▣</span>격리함<span class=cnt id=nav-quarantine></span></button>
+<button class=menu data-view=review><span class=ic>✓</span>검토 대기<span class="cnt warn" id=nav-review></span></button>
+<button class="menu foot" data-view=settings><span class=ic>⚙</span>설정</button>
+</nav>
 <main>
-<header><h1 id=title>개요</h1><div class=where id=where></div>
-<div class=scan id=scanbox hidden><input type=text id=folder placeholder="검사할 폴더 (예: C:\Users\me\Downloads)">
-<label class=pill><input type=checkbox id=usellm> AI 분석</label><button id=go>검사 시작</button></div>
-<div class=pill id=period></div></header>
+<header><h1 id=title>홈</h1><span class=sub id=sub></span><button class=ghost id=refresh>새로고침</button></header>
+<div id=toast class=toast hidden></div>
 
-<div class=wrap id=v-overview>
-<div class=panel><div class=status id=status></div></div>
-<div class=panel><div class=cards id=cards></div>
-<div class=chartrow><div><div class=chart id=chart></div><div class=legend id=legend></div></div>
-<div class=dist><div class=k>등급 분포 (파일 수)</div><div id=dist></div></div></div></div>
+<section class=view id=v-home>
+<div class=hero id=hero><div class=shield id=hero-icon></div><div class=grow><div class=hero-t id=hero-t>불러오는 중…</div><div class=hero-s id=hero-s></div></div><button class=primary id=quick>빠른 검사</button></div>
 <div class=grid2>
-<div class=panel><div class=ph><b>탐지 엔진별</b><span>정상이 아닌 파일 수</span></div><div class=list id=engines></div></div>
-<div class=panel><div class=ph><b>많이 나온 근거</b><span>파일 수</span></div><div class=list id=findings></div></div>
+<div class="tile click" data-go=protect><div><b>폴더 감시</b><div class=muted id=home-watch-s></div></div><span class=pill id=home-watch></span></div>
+<div class="tile click" data-go=protect><div><b>실행 검사</b><div class=muted>프로그램이 켜지기 직전에 검사</div></div><span class=pill>꺼짐</span></div>
 </div>
-<div class=panel><div class=ph><b>최근 탐지</b><a id=more>전체 보기 →</a></div><div id=recent></div></div>
+<div class=grid4 id=engines></div>
+<div class=grid4 id=counts></div>
+<div class=panel><div class=ph><b>최근 탐지</b><a data-go=history>전체 보기 →</a></div><div id=home-recent></div></div>
+</section>
+
+<section class=view id=v-scan hidden>
+<div class=panel pad>
+<label class=lbl for=folder>검사할 폴더</label>
+<div class=row><input id=folder type=text placeholder="예: C:\Users\me\Downloads"><button class=primary id=go>검사 시작</button></div>
+<div class=row id=presets></div>
+<label class=chk><input type=checkbox id=usellm> AI 분석 (로컬 Ollama, 판단이 애매한 파일만)</label>
+<p class=muted id=scan-msg></p>
+</div>
+<div class=panel id=scan-result hidden><div class=ph><b>이번 검사 결과</b><span id=scan-when></span></div><div class=grid4 id=scan-counts></div><div id=scan-list></div></div>
+</section>
+
+<section class=view id=v-protect hidden>
+<div class=panel pad>
+<div class=row between><div><b class=big>폴더 감시</b><div class=muted>새로 생기거나 바뀐 파일을 바로 검사합니다</div></div><button class=switch id=watch-toggle role=switch aria-checked=false><span></span></button></div>
+<div class=muted id=watch-folders></div>
+<label class=chk><input type=checkbox id=watch-q> 악성 판정 파일은 바로 격리</label>
+<p class=err id=watch-msg hidden></p>
+</div>
+<div class=panel pad>
+<div class=row between><div><b class=big>실행 검사</b><div class=muted>프로그램이 실행되기 직전에 검사하고, 위험하면 막은 뒤 확인 창을 띄웁니다</div></div><span class=pill>꺼짐</span></div>
+<p class=muted>Minifilter 드라이버와 관리자 권한이 필요합니다. 지금은 가상 머신에서만 시험하고 있어서 설치 파일에는 넣지 않았습니다.</p>
+</div>
+<div class=panel pad>
+<div class=row between><div><b class=big>샌드박스 실행</b><div class=muted>의심 파일을 격리된 VM에서 실제로 실행해 행위를 봅니다. 파일을 밖으로 보내지 않습니다</div></div><span class=pill id=sbx-pill></span></div>
+<p class=muted>검사 기록에서 파일을 누르고 [샌드박스에서 실행]을 누르세요. 끝나면 VM은 깨끗한 스냅샷으로 되돌아갑니다. 아무 행위가 없어도 등급은 낮추지 않습니다.</p>
+</div>
+<div class=panel><div class=ph><b>감시 기록</b><span>최근 40줄</span></div><div id=watch-log></div></div>
+</section>
+
+<section class=view id=v-history hidden>
+<div class=panel><div class=tools id=tools></div><div id=alerts></div></div>
+<div class=panel><div class=ph><b>검사 기록</b><span>누르면 그 검사의 탐지만 봅니다</span></div><div id=scans></div></div>
 <p class=note>최종 결과는 검사 결과와 AI 분석 결과 중 더 위험한 쪽입니다. AI는 등급을 낮출 수 없습니다.</p>
-</div>
+</section>
 
-<div class=wrap id=v-alerts hidden>
-<div class=panel><div class=tools id=tools></div><div id=alerttable></div></div>
-<p class=note id=alertnote></p>
-</div>
+<section class=view id=v-quarantine hidden>
+<div class=panel><div class=ph><b>격리한 파일</b><span>격리본은 실행할 수 없게 바꿔 둡니다. 복구하면 원래 자리로 돌아갑니다</span></div><div id=quar></div></div>
+</section>
 
-<div class=wrap id=v-scans hidden>
-<div class=panel><div class=ph><b>검사 기록</b><span>누르면 그 검사의 탐지만 봅니다</span></div><div id=scantable></div></div>
+<section class=view id=v-review hidden>
+<div class=panel><div class=ph><b>검토 대기</b><span>정상으로 넘기지 않은 파일입니다. 판정하면 다음 검사부터 반영됩니다</span></div><div id=waiting></div></div>
+<div class=panel><div class=ph><b>판정한 파일</b><span>되돌리면 다시 대기열로</span></div><div id=decided></div></div>
+</section>
+
+<section class=view id=v-settings hidden>
+<div class=panel pad>
+<label class=lbl for=set-folders>감시할 폴더 (한 줄에 하나, 비우면 내 Downloads)</label>
+<textarea id=set-folders rows=4></textarea>
+<label class=chk><input type=checkbox id=set-llm> 검사할 때 AI 분석을 기본으로 켜기</label>
+<label class=lbl for=set-days>기록 보는 기간</label>
+<select id=set-days><option value=7>최근 7일</option><option value=30>최근 30일</option><option value=90>최근 90일</option></select>
+<div class=row><button class=primary id=set-save>저장</button><span class=muted id=set-msg></span></div>
 </div>
+<div class=panel pad><b>정보</b><p class=muted id=about>AIDR 0.1.0 · 해시, YARA, ML, 행위 탐지를 함께 쓰고 판단이 애매한 파일만 로컬 AI로 한 번 더 봅니다. 파일을 밖으로 보내지 않습니다.</p></div>
+</section>
 </main></div>
 <div class=drawer id=drawer></div>
 <script src=app.js></script></body></html>
