@@ -133,8 +133,9 @@ class Port:
         return self._handle is None
 
     def close(self) -> None:
-        if self._handle is None:
+        """먼저 닫힘으로 표시한 뒤 기다리던 받기를 취소한다 (취소 에러를 받은 스레드가 closed를 보고 조용히 끝나게)"""
+        handle, self._handle = self._handle, None
+        if handle is None:
             return
-        self._k32.CancelIoEx(self._handle, None)   # 기다리던 받기를 끝낸다
-        self._k32.CloseHandle(self._handle)
-        self._handle = None
+        self._k32.CancelIoEx(handle, None)
+        self._k32.CloseHandle(handle)

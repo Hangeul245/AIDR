@@ -1,6 +1,7 @@
 from ctypes import sizeof
 
 from aidr.fltport import (
+    Port,
     PATH_BYTES, REPLY_SIZE, Message, MessageHeader, Notification, ReplyHeader, ReplyMessage, path,
 )
 
@@ -32,3 +33,20 @@ def test_path_clamps_to_buffer():
 
 def test_path_ignores_odd_byte():
     assert path(_msg("ab".encode("utf-16-le") + b"c", 5)) == "ab"
+
+
+def test_close_marks_closed_before_cancelling():
+    seen = []
+
+    class K32:
+        def CancelIoEx(self, handle, ov):
+            seen.append(("cancel", handle, port.closed))
+
+        def CloseHandle(self, handle):
+            seen.append(("close", handle, port.closed))
+
+    port = Port()
+    port._handle, port._k32 = 7, K32()
+    port.close()
+    port.close()
+    assert seen == [("cancel", 7, True), ("close", 7, True)]
