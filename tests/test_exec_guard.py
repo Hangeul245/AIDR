@@ -266,3 +266,15 @@ def test_run_ends_quietly_when_port_closes():
             raise OSError(995, "cancelled")
     guard, _, _ = make(port=Closing())
     assert guard.run() is None
+
+
+def test_cached_review_needed_does_not_override_valid_signature():
+    def boom(p):
+        raise AssertionError("scanned inline")
+    guard, _, _ = make(scan=boom, sigs={"onedrivesetup.exe": MS}, known=lambda s, p: res("검토 필요", p))
+    assert guard.judge("C:\\Users\\u\\AppData\\Local\\Microsoft\\OneDrive\\OneDriveSetup.exe") == (True, None)
+
+
+def test_cached_review_needed_unsigned_is_still_scanned_and_blocked():
+    guard, _, _ = make(scan=lambda p: res("검토 필요", str(p)), known=lambda s, p: res("검토 필요", p))
+    assert guard.judge("C:\\Users\\u\\big.exe")[0] is False

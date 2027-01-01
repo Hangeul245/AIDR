@@ -3,7 +3,7 @@
 - Windows 폴더: 기준선(설치 때 공식 서명으로 확인한 해시)에 있으면 바로 허용.
   없으면 서명 확인. Microsoft 서명 + Microsoft 루트 지문이면 허용하고 기준선에 추가, 조금이라도 이상하면 차단 + 확인
 - 그 밖의 DLL: 서명이 유효하면 허용 (이번 실행 동안 기억), 서명이 없거나 이상하면 차단 + 확인 (DLL 끼워 넣기)
-- 그 밖의 실행 파일: 이미 아는 해시(악성 해시 목록·관리자 판정·검사 캐시)면 그 결과대로.
+- 그 밖의 실행 파일: 이미 아는 해시(악성 해시 목록·관리자 판정·검사 캐시)면 그 결과대로. 단 캐시가 '검토 필요'뿐이면 모르는 것으로 본다.
   처음 보는 파일은 서명이 유효하면 일단 허용하고 전체 검사는 뒤에서 (끝나서 막을 등급이면 기록, 캐시에 남아 다음 실행부터 차단).
   서명이 없으면 그 자리에서 전체 검사. '검토 필요' 이상이면 차단 + 확인
   (전체 검사는 처음엔 10초를 넘길 수 있어서, 서명 있는 프로그램까지 기다리게 하면 PC가 멈춘다)
@@ -137,6 +137,8 @@ class Guard:
                 if sha in self.own:
                     return True, None
                 result = self.known(sha, p) if self.known else None
+                if result is not None and result.get("verdict") == "검토 필요":
+                    result = None   # 판단 못 한 캐시 결과(예: 큰 파일 부분 검사)는 서명 근거를 덮지 않는다
                 if result is None:
                     if self.signer.check(p)["status"] == "Valid":
                         self._later(p)
