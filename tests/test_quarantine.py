@@ -86,3 +86,15 @@ def test_list_items(tmp_path):
 def test_unknown_id(tmp_path):
     with pytest.raises(q.QuarantineError):
         q.restore("없는ID", tmp_path)
+
+
+def test_same_content_twice_gets_two_ids_and_both_restore(tmp_path):
+    qdir = tmp_path / "q"
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fa, fb = tmp_path / "a" / "x.com", tmp_path / "b" / "x.com"
+    fa.write_bytes(b"same")
+    fb.write_bytes(b"same")
+    qa, qb = q.quarantine(fa, qdir), q.quarantine(fb, qdir)
+    assert qa != qb and len(q.list_items(qdir)) == 2
+    assert q.restore(qa, qdir) == fa.resolve() and q.restore(qb, qdir) == fb.resolve()

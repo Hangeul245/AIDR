@@ -8,6 +8,7 @@
 import hashlib
 import json
 import os
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,8 +36,11 @@ def quarantine(path, qdir=DEFAULT_DIR, reason=""):
     qdir.mkdir(parents=True, exist_ok=True)
     data = path.read_bytes()
     sha = _sha256_bytes(data)
-    qid = f"{datetime.now(timezone.utc):%Y%m%d%H%M%S}_{sha[:16]}"
+    # 같은 내용의 파일을 같은 초에 격리해도 ID가 겹치지 않게 (겹치면 앞 파일의 기록이 덮여 복구할 수 없었다, 1/1 통합 테스트)
+    qid = f"{datetime.now(timezone.utc):%Y%m%d%H%M%S}_{sha[:16]}_{secrets.token_hex(4)}"
     body, meta_path = qdir / f"{qid}.quar", qdir / f"{qid}.json"
+    if body.exists() or meta_path.exists():
+        raise QuarantineError("격리 ID가 겹침, 원본은 그대로 둠")
 
     tmp = body.with_name(body.name + ".tmp")
     tmp.write_bytes(_xor(data))
