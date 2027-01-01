@@ -297,3 +297,29 @@ def test_store_app_file_failing_check_is_blocked(monkeypatch):
     guard, _, notes = make()
     ok, result = guard.judge("C:\\Program Files\\WindowsApps\\Pkg_1\\a.dll")
     assert ok is False and result["verdict"] == "의심" and "블록 해시" in result["reasons"][0]
+
+
+def test_run_warns_and_retries_while_port_open():
+    class Flaky(Port):
+        closed = False
+        n = 0
+        def get(self):
+            self.n += 1
+            if self.n == 3:
+                self.closed = True
+            raise OSError(6, "bad handle")
+    warns = []
+    guard = g.Guard(Flaky(), None, Signer({}), Baseline(), Allow(), Requests(), DEVICES, print, print, sha256=sha, warn=warns.append)
+    guard.run(retry_wait=0)
+    assert len(warns) == 2 and "받기 실패 1/5" in warns[0]
+
+
+def test_run_gives_up_after_max_failures():
+    class Broken(Port):
+        closed = False
+        def get(self):
+            raise OSError("FilterGetMessage 실패 0x80070057")
+    warns = []
+    guard = g.Guard(Broken(), None, Signer({}), Baseline(), Allow(), Requests(), DEVICES, print, print, sha256=sha, warn=warns.append)
+    assert guard.run(retry_wait=0, max_failures=3) is None
+    assert len(warns) == 3 and "0x80070057" in warns[-1]

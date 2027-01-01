@@ -128,6 +128,10 @@ class Port:
 
 
 
+    @property
+    def closed(self) -> bool:
+        return self._handle is None
+
     def close(self) -> None:
         if self._handle is None:
             return

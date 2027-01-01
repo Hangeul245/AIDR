@@ -15,6 +15,7 @@
 """
 import os
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -66,7 +67,7 @@ def suspect(p, sha256, verdict, reason) -> dict:
 
 class Guard:
     def __init__(self, port, scan, signer, baseline, allow, requests, devices, notify, record,
-                 sha256=hashes.sha256_file, own=(), known=None):
+                 sha256=hashes.sha256_file, own=(), known=None, warn=None):
         self.port = port
         self.scan = scan
         self.signer = signer
@@ -81,6 +82,7 @@ class Guard:
         self._ok_dlls = set()
         self._packages = {}   # Store 앱 패키지 상태 캐시
         self.own = set(own)
+        self.warn = warn or (lambda text: print(text, flush=True))
         self.known = known      # (sha256, 경로) → 이미 아는 결과 또는 None
 
     def _windows(self, p):
@@ -192,12 +194,24 @@ class Guard:
         if not ok and result is not None:
             self._request(result)
 
-    def run(self) -> None:
+    def run(self, retry_wait=1.0, max_failures=5) -> None:
+        """포트를 닫았으면(Ctrl+C → close) 조용히 끝난다. 그 밖의 받기 실패는 알리고 잠깐 뒤 다시 받는다
+        (1/1: 닫지 않았는데 시작 직후 받기가 실패하면 아무 말 없이 꺼지던 문제)"""
+        failures = 0
         while True:
             try:
                 msg = self.port.get()
-            except OSError:   # 포트를 닫으면 기다리던 받기가 취소된다 = 끝
-                return
+            except OSError as e:
+                if getattr(self.port, "closed", True):
+                    return
+                failures += 1
+                code = getattr(e, "winerror", None) or (e.args[0] if e.args else "")
+                self.warn(f"받기 실패 {failures}/{max_failures}: {type(e).__name__} {code}")
+                if failures >= max_failures:
+                    return
+                time.sleep(retry_wait)
+                continue
+            failures = 0
             threading.Thread(target=self.handle, args=(msg,), daemon=True).start()
 
 
