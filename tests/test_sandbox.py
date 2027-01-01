@@ -11,8 +11,11 @@ from aidr import isolate, sandbox
 
 @pytest.fixture(scope="module")
 def container():
-    if not sandbox.ready():
+    if sys.platform != "win32" or not sandbox.EMBED_PYTHON.is_file():
         pytest.skip("Windows + 임베디드 Python 필요")
+    if not sandbox.ready():
+        # 임베디드 Python은 있는데 점검 표시만 없으면 조용히 건너뛰지 않는다 (0.1.3 2차 검증 5)
+        pytest.fail("점검 통과 표시 없음: python -m aidr.sandbox status (권한이 없다고 나오면 setup)")
     rc, out = sandbox.run("print('ok')")
     if out.strip() != "ok":
         pytest.skip("python -m aidr.sandbox setup 필요")

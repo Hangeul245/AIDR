@@ -31,6 +31,7 @@ textarea{resize:vertical}select{width:auto}
 .hero.ok .shield{background:#14532d;color:#86efac}.hero.warn .shield{background:#713f12;color:#fde68a}.hero.bad .shield{background:#7f1d1d;color:#fecaca}
 .hero-t{font-size:18px;font-weight:600}.hero.ok .hero-t{color:#86efac}.hero.warn .hero-t{color:#fde68a}.hero.bad .hero-t{color:#fca5a5}.hero-s{color:#a1a1aa}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+#engines{grid-template-columns:repeat(5,minmax(0,1fr))}
 .tile{display:flex;justify-content:space-between;align-items:center;gap:10px;border:1px solid #1f1f23;border-radius:12px;padding:12px 14px;background:#0c0c0e}
 .tile.click{cursor:pointer}.tile.click:hover{border-color:#27272a;background:#111113}
 .stat{background:#111113;border-radius:10px;padding:12px 14px;min-width:0}.stat .t{color:#71717a;font-size:12px;display:flex;align-items:center;gap:6px}

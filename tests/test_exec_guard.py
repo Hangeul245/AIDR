@@ -339,7 +339,9 @@ def test_run_gives_up_after_max_failures():
     warns = []
     guard = g.Guard(Broken(), None, Signer({}), Baseline(), Allow(), Requests(), DEVICES, print, print, sha256=sha, warn=warns.append)
     assert guard.run(retry_wait=0, max_failures=3) is None
-    assert len(warns) == 3 and "0x80070057" in warns[-1]
+    # 실패 3번 알림 + 멈췄다는 알림 1번 (1/2 감사 14: 스스로 멈춘 것을 정상 종료처럼 보이지 않게)
+    assert len(warns) == 4 and "0x80070057" in warns[2] and warns[-1].startswith("받기 실패가 이어져")
+    assert guard.failed is True
 
 
 def test_late_allow_is_reported_not_silent():

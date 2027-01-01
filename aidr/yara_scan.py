@@ -71,7 +71,17 @@ def _match(rules, data, timeout):
     return [(m.rule, severity_of(m.meta)) for m in rules.match(data=data, timeout=timeout)]
 
 
-def match_file(rules, path, timeout=10, info=None, body_end=None):
+def _match_part(rules, view, start, end, timeout):
+    """view[start:end]를 검사하고 조각을 꼭 놓는다. 놓지 않은 조각이 남으면 mmap을 닫을 때 BufferError가 나서
+    시간 초과 하나가 폴더 검사 전체를 멈췄다 (1/2 감사 6)."""
+    part = view[start:end]
+    try:
+        return _match(rules, part, timeout)
+    finally:
+        part.release()
+
+
+def match_file(rules, path, timeout=10, info=None, body_end=None, data=None):
     """걸린 규칙을 [(규칙 이름, 심각도), ...]로 돌려준다.
 
     경로를 YARA에 직접 넘기면 Windows에서 한글 경로를 못 연다(yara-python 이슈 #176).
@@ -80,6 +90,8 @@ def match_file(rules, path, timeout=10, info=None, body_end=None):
     body_end(PE 본체 끝)가 FULL_SCAN_MAX 이하면 본체는 전부 + 덧붙은 데이터는 앞뒤만 보고 info["body_full"] = True.
     시간 초과(yara.TimeoutError)나 오류(yara.Error, OSError, MemoryError)는 부르는 쪽(scanner)으로 올린다.
     """
+    if data is not None and len(data) <= FULL_SCAN_MAX:
+        return _match(rules, data, timeout)   # 이미 읽은 내용 (해시와 같은 바이트, 1/2 검증 3)
     with open(path, "rb") as f:
         size = os.fstat(f.fileno()).st_size
         if size == 0:
@@ -94,11 +106,12 @@ def match_file(rules, path, timeout=10, info=None, body_end=None):
                 if body_end and body_end <= FULL_SCAN_MAX:
                     if info is not None:
                         info["body_full"] = True
-                    found = (_match(rules, view[:body_end], timeout)
-                             + _match(rules, view[body_end:min(size, body_end + WINDOW)], timeout)
-                             + _match(rules, view[max(body_end, size - WINDOW):], timeout))
+                    found = (_match_part(rules, view, 0, body_end, timeout)
+                             + _match_part(rules, view, body_end, min(size, body_end + WINDOW), timeout)
+                             + _match_part(rules, view, max(body_end, size - WINDOW), size, timeout))
                 else:
-                    found = _match(rules, view[:WINDOW], timeout) + _match(rules, view[size - WINDOW:], timeout)
+                    found = (_match_part(rules, view, 0, WINDOW, timeout)
+                             + _match_part(rules, view, size - WINDOW, size, timeout))
             finally:
                 view.release()
     seen, out = set(), []

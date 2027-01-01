@@ -129,7 +129,7 @@ def test_result_cache_skips_engines_on_second_scan(tmp_path, monkeypatch):
     f = tmp_path / "a.txt"
     f.write_text("hello", encoding="utf-8")
     calls = []
-    monkeypatch.setattr(scanner, "match_file", lambda rules, path, timeout=10, info=None, body_end=None: calls.append(1) or [])
+    monkeypatch.setattr(scanner, "match_file", lambda rules, path, timeout=10, info=None, body_end=None, data=None: calls.append(1) or [])
     cache = result_cache.ResultCache(tmp_path / "c.json", "v1")
     first = scanner.scan_file(f, set(), rules=object(), cache=cache)
     cache.save()

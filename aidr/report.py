@@ -95,6 +95,7 @@ def build(scan):
         "llm": bool(scan.get("llm")),
         "ai": {"files": len(ai_used), "cached": sum(1 for a in ai_used if a.get("cached")),
                "failed": sum(1 for a in ai_used if a.get("failed"))},
+        "missing_engines": [str(m) for m in scan.get("missing_engines") or []],   # 빠진 검사 엔진 (1/2 검증 8)
         "items": items,
     }
 
@@ -153,6 +154,9 @@ def render_html(rep):
     shown = [i for i in rep["items"] if i["grade"] != "정상"]
     normal = [i for i in rep["items"] if i["grade"] == "정상"]
     body = "".join(_item(i) for i in shown) or "<p>위험하거나 판단하지 못한 파일이 없습니다.</p>"
+    missing = rep.get("missing_engines") or []
+    warn = (f"<p class=act><b>기능 축소</b>: {_e(', '.join(missing))} 없이 검사했습니다. 정상은 남은 검사 기준입니다.</p>"
+            if missing else "")
     if normal:
         body += f"<details><summary>정상 {len(normal)}개 보기</summary>" + "".join(_item(i) for i in normal) + "</details>"
     return ("<!DOCTYPE html><html lang=ko><head><meta charset=utf-8>"
@@ -160,4 +164,4 @@ def render_html(rep):
             f"<title>AIDR 검사 리포트</title><style>{STYLE}</style></head><body>"
             f"<h1>AIDR 검사 리포트</h1><p>{_e(rep['root'])} · {_e(rep['scanned_at'])} · 파일 {rep['total']}개 · {_e(ai)}</p>"
             "<p class=note>최종 결과는 검사 결과와 AI 분석 결과 중 더 위험한 쪽입니다. AI는 등급을 낮출 수 없습니다.</p>"
-            f"<table><tr><th>등급</th><th>개수</th></tr>{rows}</table>{body}</body></html>")
+            f"{warn}<table><tr><th>등급</th><th>개수</th></tr>{rows}</table>{body}</body></html>")

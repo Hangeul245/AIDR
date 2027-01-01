@@ -93,7 +93,7 @@ def test_scan_folder_uses_agent_only_for_gray(tmp_path):
         def __init__(self):
             self.seen = []
 
-        def review(self, path, r):
+        def review(self, path, r, data=None):
             self.seen.append(path.name)
 
     (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
@@ -124,3 +124,10 @@ def test_unbacked_ai_raise_stays_review_and_is_shown(tmp_path):
     agent(Rec(BAD), Rec(verdict("의심", "downloads_and_runs"))).review(p, r)
     assert r["verdict"] == "검토 필요"
     assert r["ai"]["unbacked"] == ["downloads_and_runs"] and r["ai"]["reasons"] == []
+
+
+def test_review_uses_given_bytes_not_file(tmp_path):
+    # 0.1.3 2차 검증 8: 검사가 해시를 잰 바이트를 받으면 파일을 다시 열지 않는다 (없는 경로여도 읽기 실패가 아님)
+    r = result()
+    agent(Rec(BAD), Rec(verdict("의심", "downloads_and_runs"))).review(tmp_path / "gone.ps1", r, data=b"Write-Host hi")
+    assert r["ai"]["failed"] != "읽기 실패" and r["verdict"] == "의심"

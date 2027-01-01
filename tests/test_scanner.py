@@ -24,10 +24,11 @@ def test_unreadable_file_is_never_normal(tmp_path, monkeypatch):
     f = tmp_path / "locked.bin"
     f.write_bytes(b"data")
 
-    def boom(path, chunk_size=0):
+    def boom(path, *a, **kw):
         raise PermissionError("locked")
 
     monkeypatch.setattr(hashes, "sha256_file", boom)
+    monkeypatch.setattr(hashes, "read_and_hash", boom)
     report = scanner.scan_folder(tmp_path, set())
     assert report["results"][0]["verdict"] == "검토 필요"
 
@@ -57,7 +58,7 @@ class FakeModel:
     def __init__(self, result):
         self.result = result
 
-    def level_of(self, path, info=None):
+    def level_of(self, path, info=None, data=None):
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -113,7 +114,7 @@ def test_yara_read_failure_is_review(tmp_path, monkeypatch):
     f = tmp_path / "a.txt"
     f.write_text("x", encoding="utf-8")
 
-    def boom(rules, path, timeout=10, info=None, body_end=None):
+    def boom(rules, path, timeout=10, info=None, body_end=None, data=None):
         raise PermissionError("locked")
 
     monkeypatch.setattr(scanner, "match_file", boom)
@@ -153,7 +154,7 @@ def test_normal_text_has_checks(tmp_path):
 
 def test_script_signals_raise_to_suspicious(tmp_path, monkeypatch):
     from aidr import isolate
-    monkeypatch.setattr(isolate, "run_task", lambda task, path: {"signals": ["스크립트: 다운로드", "스크립트: 코드 실행"], "decoded": 0})
+    monkeypatch.setattr(isolate, "run_task", lambda task, path, data=None: {"signals": ["스크립트: 다운로드", "스크립트: 코드 실행"], "decoded": 0})
     r = _one(tmp_path, "a.ps1", b"whatever")
     assert r["verdict"] == "의심"
     assert "스크립트 검사: 신호 2개" in r["checks"]
@@ -161,7 +162,7 @@ def test_script_signals_raise_to_suspicious(tmp_path, monkeypatch):
 
 def test_unknown_signal_from_worker_is_rejected(tmp_path, monkeypatch):
     from aidr import isolate
-    monkeypatch.setattr(isolate, "run_task", lambda task, path: {"signals": ["<공격자 문자열>"]})
+    monkeypatch.setattr(isolate, "run_task", lambda task, path, data=None: {"signals": ["<공격자 문자열>"]})
     r = _one(tmp_path, "a.ps1", b"whatever")
     assert r["verdict"] == "검토 필요"
     assert "<공격자 문자열>" not in json.dumps(r, ensure_ascii=False)
@@ -170,7 +171,7 @@ def test_unknown_signal_from_worker_is_rejected(tmp_path, monkeypatch):
 def test_extract_failure_is_review(tmp_path, monkeypatch):
     from aidr import isolate
 
-    def boom(task, path):
+    def boom(task, path, data=None):
         raise isolate.IsolationError("검사 실패 (작업 프로세스)")
 
     monkeypatch.setattr(isolate, "run_task", boom)
@@ -190,7 +191,7 @@ def test_partial_yara_is_review(tmp_path, monkeypatch):
     f = tmp_path / "big.bin"
     f.write_bytes(b"x")
 
-    def partial(rules, path, timeout=10, info=None, body_end=None):
+    def partial(rules, path, timeout=10, info=None, body_end=None, data=None):
         info["partial"] = True
         return []
 
@@ -205,7 +206,7 @@ def test_yara_memory_error_is_review_not_crash(tmp_path, monkeypatch):
     f = tmp_path / "a.bin"
     f.write_bytes(b"x")
 
-    def oom(rules, path, timeout=10, info=None, body_end=None):
+    def oom(rules, path, timeout=10, info=None, body_end=None, data=None):
         raise MemoryError()
 
     monkeypatch.setattr(scanner, "match_file", oom)

@@ -19,15 +19,16 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from aidr import appx, hashes
+from aidr import appx, filelock, hashes
 from aidr.fltport import path
 from aidr.grades import ORDER
-from aidr.signer import MS_SIGNER, official, problem
+from aidr.signer import MS_SIGNER, SignerBusy, SignerError, official, problem
 
 BLOCK_FROM = "검토 필요"
 WINDOWS = "c:\\windows\\"
 PROGRAM_EXTS = (".exe", ".scr", ".com")
 TIMEOUT_REASON = "검사 시간 초과 (드라이버가 먼저 차단)"
+OFFICIAL = object()   # _windows: 공식 서명 파일 (기준선에 넣을 것)
 
 
 def drive_map() -> dict:
@@ -67,7 +68,7 @@ def suspect(p, sha256, verdict, reason) -> dict:
 
 class Guard:
     def __init__(self, port, scan, signer, baseline, allow, requests, devices, notify, record,
-                 sha256=hashes.sha256_file, own=(), known=None, warn=None):
+                 sha256=hashes.sha256_file, own=(), known=None, warn=None, denied=None):
         self.port = port
         self.scan = scan
         self.signer = signer
@@ -85,26 +86,29 @@ class Guard:
         self.warn = warn or (lambda text: print(text, flush=True))
         self.known = known      # (sha256, 경로) → 이미 아는 결과 또는 None
         self.stopping = False   # 끄는 중: 뒤쪽 검사가 끊겨서 나온 결과는 기록하지 않는다
+        self.denied = denied    # (sha256, 경로) → 악성 해시 목록·관리자 악성 판정이면 결과. 모든 갈래보다 먼저 (1/2 감사 4)
+        self.failed = False     # 받기 실패가 이어져 스스로 멈췄는지 (1/2 감사 14)
 
-    def _windows(self, p):
-        sha = self.sha256(Path(p))
+    def _windows(self, p, sha):
+        """공식 파일이면 OFFICIAL (기준선 추가는 파일을 놓은 뒤에), 아니면 결과."""
         if self.baseline.has(sha):
             return None
         sig = self.signer.check(p)
         if official(sig):
-            try:
-                with self._lock:
-                    self.baseline.add(sha, p, "서명 확인")
-            except Exception:
-                pass    # 공식 파일은 맞다. 기준선에 못 넣으면 다음에 다시 서명을 본다
-            return None
+            return OFFICIAL
         why = problem(sig)
         if self.baseline.known_path(p):
             why = "기준선 파일이 바뀜, " + why
         return suspect(p, sha, "의심", "Windows 폴더인데 " + why)
 
-    def _store(self, p):
-        sha = self.sha256(Path(p))
+    def _add_baseline(self, sha, p):
+        try:
+            with self._lock:
+                self.baseline.add(sha, p, "서명 확인")
+        except Exception:
+            pass    # 공식 파일은 맞다. 기준선에 못 넣으면 다음에 다시 서명을 본다
+
+    def _store(self, p, sha):
         if sha in self._ok_dlls or sha in self.own:
             return None
         why = appx.problem(p, self.signer, self._packages)
@@ -113,8 +117,7 @@ class Guard:
             return None
         return suspect(p, sha, "의심", "Store 앱 파일 확인 실패: " + why)
 
-    def _dll(self, p):
-        sha = self.sha256(Path(p))
+    def _dll(self, p, sha):
         if sha in self._ok_dlls or sha in self.own:
             return None
         sig = self.signer.check(p)
@@ -129,8 +132,15 @@ class Guard:
             try:
                 with self._lock:
                     r = self.scan(Path(p))
-            except Exception:
-                return
+            except Exception as e:
+                # 허용한 뒤 하는 검사가 실패하면 조용히 사라지던 것 → 검토 필요로 남긴다 (1/2 감사 3)
+                try:
+                    sha = self.sha256(Path(p))
+                except OSError:
+                    sha = None
+                r = suspect(p, sha, "검토 필요", f"허용 뒤 검사 실패: {type(e).__name__}")
+                if not self.stopping:
+                    self.warn(f"허용 뒤 검사 실패: {Path(p).name}")
             if blocks(r):
                 self._record(r)
 
@@ -146,45 +156,90 @@ class Guard:
             self.record(result)
 
     def judge(self, p: str):
-        """(허용?, 결과)"""
+        """(허용?, 결과)
+
+        해시·서명 확인을 하는 동안만 파일을 잡아 둔다 (filelock): 그 사이 이름 바꾸기·바꿔치기를 막는다 (1/2 검증 3).
+        다른 검사를 기다리거나(self._lock) 전체 검사를 하는 동안은 잡지 않는다 (2차 검증 6: 설치·업데이트 프로그램이
+        방금 실행한 파일을 지우거나 바꾸지 못하던 것). 전체 검사는 scan_file이 한 번 읽은 바이트로 해시와 검사를 같이 한다.
+        내용 쓰기는 실행하려고 연 Windows가 이미 막고 있다. 실행하려고 연 파일과 AIDR이 경로로 다시 연 파일이
+        같은지는 드라이버가 파일 ID를 넘겨야 확인할 수 있다 (남은 문제, 위협 모델에서 다룸)."""
         try:
-            if appx.package_root(p):
-                result = self._store(p)
-            elif in_windows(p):
-                result = self._windows(p)
-            elif p.lower().endswith(".dll"):
-                result = self._dll(p)
-            else:
-                sha = self.sha256(Path(p))
-                if sha in self.own:
-                    return True, None
-                result = self.known(sha, p) if self.known else None
-                if result is not None and result.get("verdict") == "검토 필요":
-                    result = None   # 판단 못 한 캐시 결과(예: 큰 파일 부분 검사)는 서명 근거를 덮지 않는다
-                if result is None:
-                    if self.signer.check(p)["status"] == "Valid":
-                        self._later(p)
-                        return True, None
-                    with self._lock:
-                        result = self.scan(Path(p))
-                if not blocks(result):
-                    return True, result
-            if result is None:
+            with filelock.hold(p, quiet=True):
+                kind, value = self._check(p)
+            if kind == "add":
+                self._add_baseline(*value)
                 return True, None
-            with self._lock:
-                allowed = self.allow.consume(result["sha256"])
-            return allowed, result
+            if kind == "scan":
+                with self._lock:
+                    value = self.scan(Path(p))
+                if not blocks(value):
+                    return True, value
+                kind = "consume"
+            if kind == "consume":
+                with self._lock:
+                    allowed = self.allow.consume(value["sha256"])
+                return allowed, value
+            return value
         except Exception:
             return False, None
 
+    def _check(self, p: str):
+        """파일을 잡은 채로 하는 확인. ("done", (허용?, 결과)) | ("add", (sha, 경로)) | ("scan", None) | ("consume", 결과)"""
+        sha = self.sha256(Path(p))
+        result = self.denied(sha, p) if self.denied else None
+        if result is not None:
+            return "consume", result   # 악성 해시·관리자 악성 판정: 서명·기준선·Store 확인보다 먼저 막는다
+        try:
+            return self._branch(p, sha)
+        except SignerBusy as e:
+            # 서명 확인이 밀렸거나 작업 프로세스를 다시 띄웠거나 Store 앱 확인을 잠시 막는 중: 더 기다리지 않고 막은 뒤
+            # 확인 요청을 남긴다 (3차 검증 1). 이유는 실제 이유로 (8차 검증 3. 문구는 signer가 만든 것만)
+            return "consume", suspect(p, sha, "검토 필요", str(e) or "서명 확인이 밀려 시간 초과")
+        except SignerError:
+            # 응답을 못 읽음 등: 조용히 막히지 않게 확인 요청을 남긴다 (5차 검증 1)
+            return "consume", suspect(p, sha, "검토 필요", "서명 확인 실패")
+
+    def _branch(self, p, sha):
+        result = None
+        if appx.package_root(p):
+            result = self._store(p, sha)
+        elif in_windows(p):
+            result = self._windows(p, sha)
+            if result is OFFICIAL:
+                return "add", (sha, p)
+        elif p.lower().endswith(".dll"):
+            result = self._dll(p, sha)
+        else:
+            if sha in self.own:
+                return "done", (True, None)
+            result = self.known(sha, p) if self.known else None
+            if result is not None and result.get("verdict") == "검토 필요":
+                result = None   # 판단 못 한 캐시 결과(예: 큰 파일 부분 검사)는 서명 근거를 덮지 않는다
+            if result is None:
+                if self.signer.check(p)["status"] == "Valid":
+                    self._later(p)
+                    return "done", (True, None)
+                return "scan", None
+            if not blocks(result):
+                return "done", (True, result)
+        if result is None:
+            return "done", (True, None)
+        return "consume", result
+
     def _request(self, result):
+        """차단한 것을 확인 요청·기록·알림으로 남긴다. 어느 하나가 실패해도 나머지는 한다 (1/2 감사 16, 검증 7)."""
         try:
             req_id = self.requests.create(result)
-        except (OSError, KeyError, TypeError):
-            return
-        with self._lock:
-            self.record(result)
-        self.notify(req_id)
+        except Exception as e:
+            req_id = None
+            self.warn(f"확인 요청을 만들지 못함 ({type(e).__name__}): {Path(result.get('path') or '?').name} 차단됨")
+        try:
+            with self._lock:
+                self.record(result)
+        except Exception as e:
+            self.warn(f"기록 저장 실패: {type(e).__name__}")
+        if req_id is not None:
+            self.notify(req_id)
 
     def handle(self, msg) -> None:
         nt = path(msg)
@@ -204,7 +259,15 @@ class Guard:
 
     def run(self, retry_wait=1.0, max_failures=5) -> None:
         """포트를 닫았으면(Ctrl+C → close) 조용히 끝난다. 그 밖의 받기 실패는 알리고 잠깐 뒤 다시 받는다
-        (1/1: 닫지 않았는데 시작 직후 받기가 실패하면 아무 말 없이 꺼지던 문제)"""
+        (1/1: 닫지 않았는데 시작 직후 받기가 실패하면 아무 말 없이 꺼지던 문제)
+        예상 밖 예외로 멈춰도 failed로 남긴다 (종료 코드 1, 1/2 검증 6)"""
+        try:
+            self._loop(retry_wait, max_failures)
+        except Exception as e:
+            self.failed = True
+            self.warn(f"실행 검사가 예외로 멈춤: {type(e).__name__}")
+
+    def _loop(self, retry_wait, max_failures):
         failures = 0
         while True:
             try:
@@ -216,6 +279,8 @@ class Guard:
                 code = getattr(e, "winerror", None) or (e.args[0] if e.args else "")
                 self.warn(f"받기 실패 {failures}/{max_failures}: {type(e).__name__} {code}")
                 if failures >= max_failures:
+                    self.failed = True
+                    self.warn("받기 실패가 이어져 실행 검사를 멈춤 (드라이버는 AIDR이 없으면 허용으로 동작)")
                     return
                 time.sleep(retry_wait)
                 continue

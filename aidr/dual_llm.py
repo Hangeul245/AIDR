@@ -47,6 +47,10 @@ Reason = Literal["hash", "yara", "ml", "script", "macro",
                  "downloads_and_runs", "hides_code", "persists", "touches_credentials", "none"]
 
 
+# 로컬 Ollama 요청이 시스템 프록시 설정을 따라 PC 밖으로 나가지 않게 프록시를 끈 opener만 쓴다 (1/2 감사 24)
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 class Facts(BaseModel):
     """격리 LLM의 답. 참/거짓만."""
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -224,7 +228,7 @@ class OllamaLLM:
         req = urllib.request.Request(self.url.rstrip("/") + "/api/chat", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with _NO_PROXY.open(req, timeout=timeout) as r:
                 return json.loads(r.read())
         except (socket.timeout, TimeoutError):
             raise TimeoutError("LLM 시간 초과") from None

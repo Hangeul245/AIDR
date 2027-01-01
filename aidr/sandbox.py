@@ -10,6 +10,7 @@ python -m aidr.sandbox status   준비됐는지, 막혀야 할 것이 막히는�
 python -m aidr.sandbox cleanup  폴더 권한 되돌리기 + 프로필 삭제
 python -m aidr.sandbox probe <정상 PE 파일>   컨테이너 안에서 특징 추출을 두 번 해 보고 오류 전체를 보여 준다 (점검용, 우리 파일만)
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -17,17 +18,67 @@ import sys
 import threading
 from pathlib import Path
 
-NAME = "aidr.parser"
-EMBED_PYTHON = Path(os.environ.get("AIDR_EMBED_PYTHON", r"C:\airm\lab\appcontainer\py313\python.exe"))
 REPO = Path(__file__).resolve().parent.parent
+# 설치본과 개발본이 한 PC에 같이 있어도 서로의 프로필·폴더 권한을 지우지 않게 이름을 나눈다 (1/2 검증 12)
+def _profile_name(repo):
+    return "aidr.parser.app" if (Path(repo) / "embed-python").is_dir() else "aidr.parser"
+
+
+NAME = _profile_name(REPO)
+
+
+def _embed_python():
+    """임베디드 Python 위치: 환경 변수 → 설치본(app\\embed-python, 1/2부터 설치 프로그램에 들어감) → 개발 PC."""
+    if os.environ.get("AIDR_EMBED_PYTHON"):
+        return Path(os.environ["AIDR_EMBED_PYTHON"])
+    installed = REPO / "embed-python" / "python.exe"
+    if installed.is_file():
+        return installed
+    return Path(r"C:\airm\lab\appcontainer\py313\python.exe")
+
+
+EMBED_PYTHON = _embed_python()
+ICACLS = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "icacls.exe"   # 이름만으로 부르지 않는다
 MEMORY_LIMIT_MB = 2048   # 12/10 실측: 20MB 이하 파일들에서 최대 851MB. 64MB 파일 여유를 두고 2배 넘게
 
 _api = None   # Windows API 묶음. 처음 쓸 때 만든다 (다른 OS에서도 import는 되게)
 
 
+def _marker():
+    """setup·status 점검을 통과했다는 표시. 파일이 있는지만 보면 폴더 권한이 없어도 준비됨으로 보였다 (1/2 검증 2)."""
+    # 코드 위치별로 따로 둔다 (다른 폴더의 복사본에서 status를 돌려도 이 표시를 지우지 않게)
+    tag = hashlib.sha256(str(REPO / "aidr").lower().encode("utf-8")).hexdigest()[:8]
+    # 검사 캐시 폴더(AIDR_CACHE_DIR)와 따로 둔다: 테스트가 캐시 폴더를 임시로 바꿔도 이 PC의 준비 표시는 그대로 보이게 (3차 검증)
+    return Path(os.environ.get("AIDR_SANDBOX_STATE") or r"C:\airm\cache") / f"sandbox_ready_{NAME}_{tag}.json"
+
+
+def _marker_data():
+    return {"profile": NAME, "python": str(EMBED_PYTHON), "aidr": str(REPO / "aidr")}
+
+
+def _mark(ok):
+    """점검 결과를 표시로 남긴다. 실패하면 표시를 지운다."""
+    m = _marker()
+    try:
+        if ok:
+            m.parent.mkdir(parents=True, exist_ok=True)
+            m.write_text(json.dumps(_marker_data(), ensure_ascii=False), encoding="utf-8")
+        else:
+            m.unlink(missing_ok=True)
+    except OSError as e:
+        print(f"  준비 표시를 {'남기지' if ok else '지우지'} 못함: {type(e).__name__}")
+        return False
+    return True
+
+
 def ready():
-    """이 PC에서 AppContainer 실행기를 쓸 수 있는지 (Windows + 임베디드 Python 있음)."""
-    return sys.platform == "win32" and EMBED_PYTHON.is_file()
+    """AppContainer 실행기를 쓸 수 있는지: Windows + 임베디드 Python 있음 + 이 프로필·Python·코드 위치로 점검을 통과함."""
+    if sys.platform != "win32" or not EMBED_PYTHON.is_file():
+        return False
+    try:
+        return json.loads(_marker().read_text(encoding="utf-8")) == _marker_data()
+    except (OSError, ValueError):
+        return False
 
 
 def load_aidr_code():
@@ -404,9 +455,9 @@ def _icacls(sid_str, grant):
     for d, inherit in grant_dirs():
         if grant:
             perm = "(OI)(CI)(RX)" if inherit else "(RX)"
-            cmd = ["icacls", str(d), "/grant", f"*{sid_str}:{perm}", "/Q"]
+            cmd = [str(ICACLS), str(d), "/grant", f"*{sid_str}:{perm}", "/Q"]
         else:
-            cmd = ["icacls", str(d), "/remove:g", f"*{sid_str}", "/Q"]
+            cmd = [str(ICACLS), str(d), "/remove:g", f"*{sid_str}", "/Q"]
         r = subprocess.run(cmd, capture_output=True, text=True)
         print(f"  {'권한 추가' if grant else '권한 제거'} {'성공' if r.returncode == 0 else '실패'}: {d}")
         if r.returncode != 0:
@@ -446,8 +497,9 @@ def probe(path):
 
 
 def status():
-    print(f"임베디드 Python: {EMBED_PYTHON} ({'있음' if EMBED_PYTHON.is_file() else '없음'})")
-    if not ready():
+    print(f"임베디드 Python: {EMBED_PYTHON} ({'있음' if EMBED_PYTHON.is_file() else '없음'}), 프로필 {NAME}")
+    if sys.platform != "win32" or not EMBED_PYTHON.is_file():
+        _mark(False)
         print("준비 안 됨")
         return 1
     probe = Path.home() / "aidr_sandbox_probe.txt"
@@ -469,7 +521,9 @@ def status():
             print(f"  {'통과' if good else '실패'} {label}: {first}")
             if not good and label == "작업 프로세스 시작":
                 print("\n".join("      " + line for line in out.strip().splitlines()[1:]))
-        return 1 if bad else 0
+        marked = _mark(not bad)
+        print("준비됨 (검사가 격리 안에서 돎)" if not bad and marked else "준비 안 됨 (격리 없이 동작, 앱에 꺼짐으로 보임)")
+        return 0 if not bad and marked else 1
     finally:
         probe.unlink(missing_ok=True)
 
@@ -489,10 +543,15 @@ def main(argv=None):
         psid, sid_str = _sid(create=True)
         _load()["adv"].FreeSid(psid)
         print(f"프로필 {NAME} 준비")
-        return 0 if _icacls(sid_str, grant=True) else 1
+        if not _icacls(sid_str, grant=True):
+            _mark(False)
+            print("준비 안 됨 (폴더 권한 실패)")
+            return 1
+        return status()   # 권한을 준 뒤 실제로 컨테이너 안에서 돌려 봐야 준비됨 표시를 남긴다
     if cmd == "cleanup":
         psid, sid_str = _sid()
         _load()["adv"].FreeSid(psid)
+        _mark(False)
         _icacls(sid_str, grant=False)
         hr = _load()["uenv"].DeleteAppContainerProfile(NAME)
         print(f"프로필 삭제 {'성공' if hr == 0 else f'실패 0x{hr & 0xFFFFFFFF:08X}'}")

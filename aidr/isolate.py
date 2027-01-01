@@ -40,6 +40,20 @@ def sandbox_mode():
     return mode if mode in MODES else "required"
 
 
+_warned = False
+
+
+def _warn_unisolated(mode):
+    """Windows에서 임베디드 Python은 있는데 점검 통과 표시가 없어 격리 없이 돌 때 한 번 알린다 (0.1.3 2차 검증 1).
+    앱에만 '꺼짐'으로 보이고 scan·watch는 조용히 격리 없이 돌던 것."""
+    global _warned
+    if _warned or mode != "auto" or sys.platform != "win32" or not sandbox.EMBED_PYTHON.is_file():
+        return
+    _warned = True
+    print("경고: 파서 격리(AppContainer) 점검 표시가 없어 격리 없이 파싱함. python -m aidr.sandbox status "
+          "(권한이 없다고 나오면 setup)를 한 번 하세요", file=sys.stderr, flush=True)
+
+
 def _launch_default():
     """기본 작업 프로세스를 띄운다. 컨테이너를 쓸 수 있으면 컨테이너 안에서."""
     mode = sandbox_mode()
@@ -47,6 +61,7 @@ def _launch_default():
         return sandbox.spawn(sandbox.worker_argv())
     if mode == "required":
         raise IsolationError("AppContainer 실행기를 쓸 수 없음")
+    _warn_unisolated(mode)
     return subprocess.Popen(WORKER_CMD, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
@@ -138,9 +153,10 @@ def run_isolated(task, data, timeout=None):
     return _worker.request(task, data, timeout)
 
 
-def extract_pe_raw(path, timeout=None, info=None):
-    """경로 → PE raw 특징. 읽기는 여기서(큰 파일은 본체만), 파싱은 작업 프로세스에서. 실패는 전부 FeatureError."""
-    bytez = pe_features.read_for_ml(path, info)
+def extract_pe_raw(path, timeout=None, info=None, data=None):
+    """경로 → PE raw 특징. 읽기는 여기서(큰 파일은 본체만), 파싱은 작업 프로세스에서. 실패는 전부 FeatureError.
+    data를 주면 파일을 다시 읽지 않는다 (해시와 같은 바이트)."""
+    bytez = data if data is not None else pe_features.read_for_ml(path, info)
     try:
         out = run_isolated("pe_raw", bytez, timeout)
     except IsolationError as e:
@@ -150,12 +166,12 @@ def extract_pe_raw(path, timeout=None, info=None):
     return out["result"]
 
 
-def run_task(task, path, timeout=None):
+def run_task(task, path, timeout=None, data=None):
     """경로 → 작업 결과 dict (스크립트·매크로 검사용). 읽기는 여기서, 검사는 작업 프로세스에서.
 
     실패는 IsolationError 또는 FeatureError(읽기 실패). 작업 프로세스가 보낸 오류 문자열은 옮기지 않는다.
     """
-    bytez = pe_features.read_checked(path)
+    bytez = data if data is not None else pe_features.read_checked(path)
     out = run_isolated(task, bytez, timeout)
     if out.get("ok") is not True or not isinstance(out.get("result"), dict):
         raise IsolationError("검사 실패 (작업 프로세스)")

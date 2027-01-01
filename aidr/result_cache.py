@@ -13,7 +13,9 @@ import os
 from pathlib import Path
 
 ENGINE_FILES = ("scanner.py", "verdict.py", "yara_scan.py", "bigfile.py", "pe_features.py", "ml_score.py",
-                "script_scan.py", "macro_scan.py", "filetype.py", "isolate_worker.py")
+                "script_scan.py", "macro_scan.py", "filetype.py", "isolate_worker.py", "isolate.py")
+# 판정에 영향을 주는 라이브러리. 올리면 지난 결과를 다시 쓰지 않는다 (1/2 감사 32)
+ENGINE_PACKAGES = ("yara-python", "lightgbm", "thrember", "pefile", "oletools", "numpy")
 FIELDS = ("verdict", "reasons", "signals", "checks", "notes")
 MAX_ITEMS = 20000
 FAILED_PREFIXES = ("읽기 실패", "YARA 검사 실패", "ML 판정 실패", "스크립트·매크로 검사 실패")
@@ -25,6 +27,13 @@ def version(rule_files=(), models_dir=None):
     here = Path(__file__).resolve().parent
     for name in ENGINE_FILES:
         h.update(name.encode() + b"\0" + (here / name).read_bytes())
+    from importlib import metadata
+    for name in ENGINE_PACKAGES:
+        try:
+            ver = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            ver = "-"
+        h.update(f"pkg\0{name}\0{ver}".encode())
     for p in rule_files:
         p = Path(p)
         h.update(b"rule\0" + (p.read_bytes() if p.exists() else b"-"))

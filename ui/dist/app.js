@@ -95,10 +95,16 @@
     var risky = latest ? (latest.summary ? (latest.summary["악성"] || 0) + (latest.summary["의심"] || 0) : countLatest(latest)) : 0;
     var waiting = d.review_waiting.length;
     var hero = $("hero"), cls, icon, title, sub;
+    // '보호 중'은 감시가 켜져 있을 때만. 엔진이 빠졌으면 기능 축소로 (1/2 감사 21, 29)
+    var st0 = dash.status, missing = [];
+    if (st0 && !st0.rules) missing.push("YARA 규칙");
+    if (st0 && !st0.ml) missing.push("ML 모델");
     if (!latest) { cls = ""; icon = "?"; title = "아직 검사하지 않았습니다"; sub = "빠른 검사로 내 Downloads 폴더부터 확인해 보세요"; }
     else if (risky) { cls = "bad"; icon = "!"; title = "위험 파일 " + risky + "개를 찾았습니다"; sub = "검사 기록에서 근거를 보고 격리하세요 · 마지막 검사 " + latest.scanned_at; }
     else if (waiting) { cls = "warn"; icon = "?"; title = "확인할 파일이 " + waiting + "개 있습니다"; sub = "정상으로 넘기지 않은 파일입니다. 검토 대기에서 판정하세요"; }
-    else { cls = "ok"; icon = "✓"; title = "보호 중"; sub = "마지막 검사 " + latest.scanned_at + " · 위험 파일 없음"; }
+    else if (missing.length) { cls = "warn"; icon = "!"; title = "검사 엔진 일부가 없습니다 (기능 축소)"; sub = missing.join(", ") + " 없이 검사하고 있습니다. 설치를 다시 확인하세요"; }
+    else if (!state.watch.running) { cls = ""; icon = "✓"; title = "마지막 검사에서 위험 없음"; sub = "폴더 감시가 꺼져 있어 새 파일은 바로 검사하지 않습니다 · 마지막 검사 " + latest.scanned_at; }
+    else { cls = "ok"; icon = "✓"; title = "보호 중"; sub = "폴더 감시 켜짐 · 마지막 검사 " + latest.scanned_at + " · 위험 파일 없음"; }
     hero.className = "hero " + cls; $("hero-icon").textContent = icon; $("hero-t").textContent = title; $("hero-s").textContent = sub;
 
     $("home-watch").textContent = state.watch.running ? "켜짐" : "꺼짐";
@@ -110,6 +116,8 @@
     eng.appendChild(stat("YARA 규칙", s && s.rules ? fmt(s.rules) + "개" : "없음", "패턴 검사", s ? !!s.rules : undefined, true));
     eng.appendChild(stat("ML 모델", s && s.ml ? "준비됨" : "없음", s && s.ml ? "실행 파일 채점" : "ML 판정 생략", s ? !!s.ml : undefined, true));
     eng.appendChild(stat("AI 분석", settings.llm ? "기본 켜짐" : "기본 꺼짐", "로컬 Ollama · 애매한 파일만", settings.llm ? true : undefined, true));
+    var sb = d.sandbox || {}, sbOn = sb.ready && sb.mode !== "off";
+    eng.appendChild(stat("파서 격리", sbOn ? "켜짐" : "꺼짐", sbOn ? "AppContainer · 권한 0개" : "격리 없이 파일을 뜯어봄", sbOn, true));
 
     var c = clear($("counts"));
     c.appendChild(stat("검사한 파일", fmt(t.files), "최근 " + dash.period + "일 · 검사 " + t.scans + "번"));
@@ -161,7 +169,8 @@
     var latest = state.lastScan;
     $("scan-result").hidden = !latest;
     if (!latest) return;
-    $("scan-when").textContent = latest.root + " · " + latest.scanned_at;
+    var lack = latest.missing_engines || [];   // 빠진 엔진이 있으면 이 검사 결과에도 적는다 (1/2 검증 8)
+    $("scan-when").textContent = latest.root + " · " + latest.scanned_at + (lack.length ? " · 기능 축소: " + lack.join(", ") + " 없이 검사" : "");
     var items = latest.items || [], c = clear($("scan-counts"));
     GRADES.forEach(function (g) {
       c.appendChild(stat(g, fmt(items.filter(function (i) { return i.grade === g; }).length) + "개"));

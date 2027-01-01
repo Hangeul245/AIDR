@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from aidr.audit_log import AuditLog, verify
+from aidr.grades import ORDER
 
 QUEUED = ("검토 필요", "의심")
 DECISIONS = ("정상", "악성")
@@ -98,15 +99,23 @@ class Reviews:
         sha = result.get("sha256")
         if result["verdict"] not in QUEUED or not sha:   # 읽지 못한 파일은 해시가 없어 기억할 수 없다
             return False
+        if result.get("unstable") and result["verdict"] == "검토 필요":
+            # 검사하는 동안 바뀌기만 한 파일(쓰는 중인 로그 등)은 쌓지 않는다 (1/2 검증 9).
+            # 의심 이상은 실제 근거가 있어서 남긴다 (2차 검증 7)
+            return False
         item = self.items.get(sha)
         if item and item.get("decision"):
             return False
         name = "".join(c if c.isprintable() else "?" for c in Path(result["path"]).name)
         now = _now()
+        grade, reasons = result["verdict"], result["reasons"][:MAX_REASONS]
+        if item and ORDER[item["grade"]] > ORDER[grade]:
+            # 더 높은 등급으로 이미 기다리는 중이면 그 등급과 근거를 지킨다 (에뮬레이션 실패가 의심을 덮던 것, 1/2 검증 5)
+            grade, reasons = item["grade"], item["reasons"]
         self.items[sha] = {
             "name": name,
-            "grade": result["verdict"],
-            "reasons": result["reasons"][:MAX_REASONS],
+            "grade": grade,
+            "reasons": reasons,
             "first_seen": item["first_seen"] if item else now,
             "last_seen": now,
             "count": item["count"] + 1 if item else 1,

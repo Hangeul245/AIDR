@@ -222,6 +222,7 @@ def main(argv=None) -> int:
     bad, rules, model, cache = _load_engines(args)
     agent = _make_agent() if args.llm else None
     report = scan_folder(args.folder, bad, rules, model, agent, cache, _reviews())
+    report["missing_engines"] = _missing_engines(rules, model)   # 리포트·기록에도 남긴다 (1/2 감사 21, 검증 8)
     if cache is not None:
         print(f"결과 캐시 재사용: {report['cached']}개", file=sys.stderr)
     if args.quarantine:
@@ -249,14 +250,21 @@ def main(argv=None) -> int:
     return 0
 
 
-def _load_engines(args):
-    """해시 목록, YARA 규칙, ML 모델, 결과 캐시를 부른다 (scan과 watch가 같이 쓴다)."""
+def _missing_engines(rules, model):
+    return [name for name, ok in (("YARA 규칙", rules is not None), ("ML 모델", model is not None)) if not ok]
+
+
+def _load_engines(args, trust_disk=True):
+    """해시 목록, YARA 규칙, ML 모델, 결과 캐시를 부른다 (scan과 watch가 같이 쓴다).
+
+    trust_disk=False(관리자 권한 guard): 일반 사용자가 고칠 수 있는 C:\\airm\\cache의 검사 캐시와
+    컴파일된 규칙(.yarc)을 읽지 않는다. 규칙은 원본에서 새로 컴파일하고, 캐시는 메모리에만 (1/2 감사 2)"""
     bad = load_all_hashes(args.hashes or DEFAULT_HASHES)
     rules = None
     extra = []
     if args.rules.exists():
         extra = [] if args.no_extra_rules else [p for p in DEFAULT_EXTRA_RULES if p.exists()]
-        rules = load_rules(args.rules, extra=extra, cache_dir=cache_dir() / "rules")
+        rules = load_rules(args.rules, extra=extra, cache_dir=cache_dir() / "rules" if trust_disk else None)
         print(f"YARA 규칙 {count_rules(rules)}개 (저장소 밖 규칙 파일 {len(extra)}개)", file=sys.stderr)
     else:
         print(f"YARA 규칙 파일 없음, YARA 검사 생략: {args.rules}", file=sys.stderr)
@@ -270,7 +278,11 @@ def _load_engines(args):
     if not args.no_cache:
         from aidr import result_cache
         ver = result_cache.version([args.rules, *extra] if rules else [], args.models if model else None)
-        cache = result_cache.ResultCache(cache_dir() / "scan_results.json", ver)
+        cache = result_cache.ResultCache(cache_dir() / "scan_results.json" if trust_disk else None, ver)
+    missing = _missing_engines(rules, model)
+    if missing:
+        # 엔진이 빠지면 그 검사를 안 하고도 정상이 나올 수 있다. scan·watch·guard·confirm 모두 알린다 (1/2 감사 21)
+        print("기능 축소: " + ", ".join(missing) + " 없이 검사함 (정상은 남은 검사 기준)", file=sys.stderr, flush=True)
     return bad, rules, model, cache
 
 
@@ -325,7 +337,7 @@ def _confirm(args):
                 return 2
             bad, rules, model, cache = _load_engines(args)
             result = scan_file(path, bad, rules, model, cache)
-            if result["verdict"] in ("악성", "의심"):
+            if result["verdict"] != "정상":   # 검토 필요도 확인을 받는다 (1/2 감사 20)
                 print(requests.create(result))
             else:
                 print("확인 필요 없음")
@@ -342,6 +354,7 @@ def _guard(args):
     if not proc_watch.is_admin():
         print("guard는 관리자 권한이 필요함", file=sys.stderr)
         return 2
+    _guard_sandbox()
     folder = cache_dir() / "baseline"
     try:
         signer = sg.Signer()
@@ -367,7 +380,7 @@ def _guard(args):
         base = bl.Baseline(folder)
         if not base.ok:
             print("기준선이 없거나 기록과 안 맞음 → Windows 폴더도 실행마다 서명 확인 (guard --baseline으로 다시 만들기)", file=sys.stderr)
-        bad, rules, model, cache = _load_engines(args)
+        bad, rules, model, cache = _load_engines(args, trust_disk=False)
         reviews = _reviews()
 
         def scan(path):
@@ -376,36 +389,27 @@ def _guard(args):
         allow = confirm.AllowOnce(cache_dir() / "allow_once.json")
         requests = confirm.Requests(cache_dir() / "confirm", cache_dir() / confirm.LOG_NAME, allow)
 
-        def record(result):
-            if reviews.add(result):
-                reviews.save()
-            print(f"기록: {Path(result['path']).name} | {result['verdict']} | {result['reasons'][0] if result['reasons'] else ''}", flush=True)
+        record = _guard_record(reviews)
 
         def notify(req_id):
             print(f"차단 → 확인 요청 {req_id}  (1회 실행: python -m aidr confirm answer {req_id} run_once)", flush=True)
 
         n = signer.warm_packages()   # 첫 Store 앱 확인이 10초를 넘겨 막히지 않게 미리
         if n < 0:
-            print("경고: Store 앱 패키지 목록을 못 읽음 (Store 앱 파일은 확인 실패로 막힐 수 있음)", file=sys.stderr, flush=True)
+            print(f"경고: Store 앱 패키지 목록을 못 읽음 → {sg.STORE_BACKOFF // 60}분 동안 Store 앱 실행은 검토 필요로 막고 "
+                  "확인 요청을 남긴 뒤 다시 읽음", file=sys.stderr, flush=True)
+        # 자기 파일 해시는 포트를 열기 전에 잰다. 연결 뒤에 재면 그동안 온 실행 요청이 시간 초과로 막힌다 (1/2 감사 12)
+        own = _own_exe_hashes() | exec_guard.own_hashes({sys.prefix, sys.base_prefix})
+
+        denied, known = _guard_lookups(bad, reviews, cache)
         port = fltport.Port()
         try:
             port.connect()
         except OSError as e:
             print(f"드라이버 포트 연결 실패 ({type(e).__name__}). fltmc load scanner를 했는지 확인", file=sys.stderr)
             return 1
-        from aidr.hashes import sha256_file
-        own = {sha256_file(Path(x)) for x in {sys.executable, getattr(sys, "_base_executable", sys.executable)} if Path(x).is_file()}
-        own |= exec_guard.own_hashes({sys.prefix, sys.base_prefix})
-        def known(sha, path):
-            if sha in bad:
-                return {"path": path, "verdict": "악성", "reasons": ["악성 해시 목록과 일치"], "sha256": sha}
-            if reviews.lookup(sha) == "악성":
-                return {"path": path, "verdict": "악성", "reasons": ["관리자 판정: 악성"], "sha256": sha}
-            hit = cache.get(sha) if cache is not None else None
-            return dict(hit, path=path, sha256=sha) if hit else None
-
         guard = exec_guard.Guard(port, scan, signer, base, allow, requests, exec_guard.drive_map(), notify, record,
-                                 own=own, known=known)
+                                 own=own, known=known, denied=denied)
         worker = threading.Thread(target=guard.run, daemon=True)
         worker.start()
         store = f", Store 앱 패키지 {n}개" if n >= 0 else ""
@@ -417,13 +421,76 @@ def _guard(args):
             guard.stop()
         finally:
             port.close()
-            if cache is not None:
-                cache.save()
+        if guard.failed:   # 스스로 멈춘 것은 정상 종료가 아니다 (1/2 감사 14)
+            print("실행 검사가 비정상으로 멈춤 (받기 실패). 드라이버는 AIDR이 없으면 허용으로 동작하니 다시 켜세요", file=sys.stderr, flush=True)
         print("실행 검사 끝", flush=True)
         signer.close()
-        os._exit(0)   # 뒤에서 돌던 검사 스레드를 기다리지 않고 끝낸다 (Ctrl+C가 안 먹는 것처럼 보이던 문제)
+        os._exit(_guard_exit_code(guard))   # 뒤에서 돌던 검사 스레드를 기다리지 않고 끝낸다 (Ctrl+C가 안 먹는 것처럼 보이던 문제)
     finally:
         signer.close()
+
+def _guard_sandbox():
+    """관리자 권한에서는 파서가 AppContainer 밖에서 돌면 안 된다. 따로 정하지 않았으면 required (1/2 감사 10).
+    준비 안 됐으면 경고하고 True."""
+    os.environ.setdefault("AIDR_SANDBOX", "required")
+    from aidr import sandbox
+    if os.environ["AIDR_SANDBOX"] == "required" and not sandbox.ready():
+        print("경고: 파서 격리(AppContainer)가 준비 안 됨 → 파서를 쓰는 검사(ML·스크립트·매크로)는 실패해 검토 필요로 막힘. "
+              "python -m aidr.sandbox setup 을 먼저 하세요", file=sys.stderr, flush=True)
+        return True
+    return False
+
+
+def _own_exe_hashes():
+    """guard를 돌리는 python.exe의 해시. Store판 Python의 실행 별칭은 있다고 나와도 열면 OSError라 건너뛴다 (2차 검증 4)."""
+    from aidr.hashes import sha256_file
+    found = set()
+    for x in {sys.executable, getattr(sys, "_base_executable", sys.executable)}:
+        try:
+            if Path(x).is_file():
+                found.add(sha256_file(Path(x)))
+        except OSError as e:
+            print(f"경고: {Path(x).name}을 읽지 못해 자기 파일 목록에서 뺌 ({type(e).__name__})", file=sys.stderr, flush=True)
+    return found
+
+
+def _guard_record(reviews):
+    """차단·허용 뒤 검사에서 막을 등급을 검토 대기에 넣고 한 줄 남긴다. 저장 실패가 기록·알림을 막지 않게 (1/2 감사 16)."""
+    from pathlib import PureWindowsPath
+
+    def record(result):
+        try:
+            if reviews.add(result):
+                reviews.save()
+        except (OSError, ValueError) as e:
+            print(f"경고: 검토 대기에 저장 못 함 ({type(e).__name__})", file=sys.stderr, flush=True)
+        name = PureWindowsPath(str(result.get("path") or "?")).name   # 드라이버가 주는 경로는 Windows 형식
+        print(f"기록: {name} | {result['verdict']} | {result['reasons'][0] if result['reasons'] else ''}", flush=True)
+
+    return record
+
+
+def _guard_lookups(bad, reviews, cache):
+    """(denied, known). denied는 모든 갈래(Windows·Store·DLL·그 밖)보다 먼저 본다 (1/2 감사 4).
+    known은 이번 guard 실행 중의 검사 결과 (메모리 캐시, 감사 2)."""
+    def denied(sha, path):
+        if sha in bad:
+            return {"path": path, "verdict": "악성", "reasons": ["악성 해시 목록과 일치"], "sha256": sha}
+        if reviews.lookup(sha) == "악성":
+            return {"path": path, "verdict": "악성", "reasons": ["관리자 판정: 악성"], "sha256": sha}
+        return None
+
+    def known(sha, path):
+        hit = cache.get(sha) if cache is not None else None
+        return dict(hit, path=path, sha256=sha) if hit else None
+
+    return denied, known
+
+
+def _guard_exit_code(guard):
+    """스스로 멈춘 것(받기 실패·예상 밖 예외)은 정상 종료가 아니다 (1/2 감사 14)."""
+    return 1 if guard.failed else 0
+
 
 def _decoy(args):
     from aidr import decoy
@@ -582,6 +649,9 @@ def _state(args):
     except OSError:
         pass
     data["emulations"] = emus
+    from aidr import isolate, sandbox
+    # 파서 격리(AppContainer) 상태. 없으면 앱이 '꺼짐'으로 보여 준다 (1/2 감사 10: 알림 없이 일반 프로세스로 내려가던 것)
+    data["sandbox"] = {"ready": sandbox.ready(), "mode": isolate.sandbox_mode()}
     return data
 
 

@@ -37,16 +37,20 @@ class Agent:
         self.supervisor = supervisor
         self.ready = warm_up(supervisor)
 
-    def review(self, path, result):
-        """회색 지대면 이중 LLM으로 한 번 더 보고 result를 고친다. 아니면 그대로."""
+    def review(self, path, result, data=None):
+        """회색 지대면 이중 LLM으로 한 번 더 보고 result를 고친다. 아니면 그대로.
+        data(검사가 해시를 잰 바이트)를 주면 파일을 다시 열지 않는다 (2차 검증 8)."""
         if not is_gray(result):
             return
         from aidr.dual_llm import judge
         fast = result["verdict"]
         result["fast_verdict"] = fast
         try:
-            with open(path, "rb") as f:
-                text = script_scan.to_text(f.read(MAX_READ))
+            if data is not None:
+                text = script_scan.to_text(data[:MAX_READ])
+            else:
+                with open(path, "rb") as f:
+                    text = script_scan.to_text(f.read(MAX_READ))
         except OSError:
             result["verdict"] = "검토 필요" if fast == "정상" else fast
             result["ai"] = {"used": False, "failed": "읽기 실패", "grade": None, "reasons": [], "cached": False, "llm_calls": 0}

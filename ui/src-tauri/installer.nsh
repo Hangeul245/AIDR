@@ -32,6 +32,11 @@
   Pop $0
   nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM aidr-ui.exe'
   Pop $0
+  ; 파서 격리 프로필과 폴더 권한을 먼저 되돌린다 (가상 환경을 지우기 전에)
+  SetOutPath "$INSTDIR\app"
+  nsExec::Exec '"$INSTDIR\app\.venv\Scripts\python.exe" -m aidr.sandbox cleanup'
+  Pop $0
+  SetOutPath "$TEMP"
   ; 설치 뒤에 만든 가상 환경은 설치 프로그램 목록에 없어서 따로 지운다
   RMDir /r "$INSTDIR\app\.venv"
 !macroend

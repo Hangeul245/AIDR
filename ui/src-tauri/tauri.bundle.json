@@ -8,6 +8,7 @@
       "../../setup/install.ps1": "app/setup/install.ps1",
       "C:/airm/lab/wheels/*": "app/wheels/",
       "C:/airm/models/*": "app/models/",
+      "C:/airm/lab/appcontainer/py313/*": "app/embed-python/",
       "C:/airm/rules/capa/**/*.yml": "app/capa-rules/"
     }
   }

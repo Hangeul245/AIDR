@@ -15,7 +15,8 @@ KEY_ENV = "MB_AUTH_KEY"
 FILE_TYPES = ("exe", "dll")
 LIMIT = 100  # API 최대값
 
-DEFAULT_OUT = Path(__file__).resolve().parent.parent.parent / "feeds" / "malwarebazaar_sha256.txt"
+# 코드 위치가 아니라 고정 위치 (설치본은 코드가 다른 폴더라 C:\airm\feeds를 못 봤다, 1/2 감사 27)
+DEFAULT_OUT = Path(os.environ.get("AIDR_FEEDS_DIR") or r"C:\airm\feeds") / "malwarebazaar_sha256.txt"
 LOG_PATH = DEFAULT_OUT.parent / "update.log"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -124,6 +125,11 @@ def write_log(path, line):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):   # 영어 Windows에서 출력을 파일로 보내도 한글이 안 죽게 (1/2 감사 38)
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
     stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %z")
     by_type, failures = fetch_recent_hashes()
     old = read_list(DEFAULT_OUT)

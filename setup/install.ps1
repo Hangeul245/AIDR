@@ -116,6 +116,23 @@ if ((Test-Path "$App\capa-rules") -and -not (Test-Path "$Airm\rules\capa")) {
     Say "  capa 규칙 복사 (에뮬레이션 분석용)"
 }
 
+# 4-2. 파서 격리(AppContainer): 의심 파일을 뜯어보는 코드를 권한 0개·네트워크 없음 상태로 돌린다 (1/2 감사 10)
+# 설치 파일에 든 임베디드 Python이 이 설치본의 패키지를 쓰게 ._pth를 고치고, 격리 프로필과 폴더 권한을 만든다
+# capa 규칙을 복사한 뒤에 해야 그 폴더에도 권한이 들어간다
+$Embed = "$App\embed-python"
+$Pth = Get-ChildItem -Path $Embed -Filter "python3*._pth" -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($Pth -and (Test-Path "$Embed\python.exe")) {
+    $lines = @(Get-Content $Pth.FullName | Where-Object { $_ -notmatch "site-packages" })
+    $lines += "$Venv\Lib\site-packages"
+    [IO.File]::WriteAllText($Pth.FullName, ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+    Push-Location $App
+    # setup이 권한을 준 뒤 점검(status)까지 하고, 통과했을 때만 준비됨 표시를 남긴다 (앱·guard가 그 표시를 본다)
+    $sb = Run-Logged $VPy @("-m", "aidr.sandbox", "setup")
+    Pop-Location
+    if ($sb -eq 0) { Say "  파서 격리(AppContainer): 준비됨" }
+    else { Say "  파서 격리(AppContainer): 준비 실패, 격리 없이 동작 (앱에 '꺼짐'으로 보임, 자세한 내용은 로그)" }
+} else { Say "  파서 격리(AppContainer): 설치 파일에 임베디드 Python 없음, 격리 없이 동작" }
+
 # 5. 결과 폴더
 Say "5/6 결과 폴더: $Airm (검사 기록, 격리함, 캐시)"
 

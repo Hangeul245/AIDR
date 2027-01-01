@@ -11,6 +11,7 @@
   emulate_bytes, capa_bytes  작업 프로세스 안에서 도는 것 (isolate_worker의 작업)
   analyze, judge             본 프로세스에서 부르는 것
 """
+import hashlib
 import json
 import os
 import re
@@ -61,8 +62,10 @@ def _summarize(report):
             out[key].append(value)
 
     for err in report.get("errors") or []:
-        add("errors", _s(err.get("type") or err.get("error") or "오류", 80) if isinstance(err, dict) else _s(err, 80))
+        add("errors", _error_name(err))
     for run in report.get("runs") or []:
+        if run.get("error"):   # 실행(run)마다 멈춘 이유. 맨 위 errors만 보던 것 (1/2 검증 1)
+            add("errors", _error_name(run["error"]))
         out["api_calls"] += int(run.get("api_call_count") or 0)
         out["dynamic_code"] += len(run.get("dynamic_code") or [])
         for ev in run.get("events") or []:
@@ -87,6 +90,16 @@ def _summarize(report):
     top = sorted(out["apis"].items(), key=lambda kv: -kv[1])[:MAX_ITEMS]
     out["apis"] = dict(top)
     return out
+
+
+LIMIT_ERRORS = ("per_run_time_limit", "total_time_limit", "instruction_limit", "api_call_limit", "api_loop_limit")
+
+
+def _error_name(err):
+    """Speakeasy 오류 → 종류 이름만 (주소·메시지는 옮기지 않는다)."""
+    if isinstance(err, dict):
+        return _s(err.get("type") or err.get("error") or "오류", 80)
+    return _s(err, 80)
 
 
 def emulate_bytes(data: bytes):
@@ -216,30 +229,44 @@ def judge(emu, caps):
 
 def analyze(path, run=None):
     """파일 → 결과 dict. 에뮬레이션과 capa를 격리 작업 프로세스에서 돌린다. 둘 다 실패하면 EmulateError."""
-    from aidr import filetype, hashes, isolate, pe_features
+    from aidr import filetype, isolate, pe_features
     path = Path(path)
     if not path.is_file():
         raise EmulateError("파일이 없음")
     if filetype.identify(path) != "pe":
         raise EmulateError("PE 실행 파일만 분석할 수 있음")
     run = run or _run_in_worker
-    data = pe_features.read_checked(path)
+    try:
+        data = pe_features.read_checked(path)
+    except pe_features.FeatureError as e:   # 64MB 넘는 파일 등 (1/2 감사 30)
+        raise EmulateError(f"파일을 읽지 못함: {e}") from None
     emu = caps = None
-    notes = []
+    notes, failed = [], []
     try:
         emu = run("emulate", data, EMU_TIMEOUT)
     except (EmulateError, isolate.IsolationError) as e:
         notes.append(f"에뮬레이션: {e}")
+        failed.append("에뮬레이션 실패")
     try:
         caps = run("capa", data, CAPA_TIMEOUT)
     except (EmulateError, isolate.IsolationError) as e:
         notes.append(f"capa: {e}")
+        failed.append("capa 실패")
     if emu is None and caps is None:
         raise EmulateError("에뮬레이션과 capa 모두 실패 (" + "; ".join(notes) + ")")
     grade, reasons, signals, lines = judge(emu, caps)
-    if emu is not None and emu.get("errors"):
-        notes.append("에뮬레이션이 도중에 멈춤 (지원 안 하는 동작일 수 있음)")
-    return {"path": str(path), "sha256": hashes.sha256_file(path), "grade": grade, "reasons": reasons,
+    errors = emu.get("errors") if emu is not None and isinstance(emu.get("errors"), list) else []
+    if errors:
+        # 한도에 걸린 것(시간·호출 수)과 지원 안 하는 동작에서 멈춘 것을 나눠 적는다. 둘 다 끝까지 본 게 아니다
+        limit = all(e in LIMIT_ERRORS for e in errors)
+        notes.append("에뮬레이션이 시간·호출 한도에서 멈춤" if limit else "에뮬레이션이 도중에 멈춤 (지원 안 하는 동작일 수 있음)")
+        failed.append("에뮬레이션 한도 도달" if limit else "에뮬레이션이 도중에 멈춤")
+    if failed and grade == "정상":
+        # 다 보지 못했으면 '아무 일 없음'이 정상이라는 뜻이 아니다 → 검토 필요 (1/2 감사 8)
+        grade = "검토 필요"
+        reasons = reasons + [f"다 보지 못함: {', '.join(failed)}"]
+    # 해시는 분석한 바이트로 잰다. 파일을 다시 읽으면 그사이 바뀐 내용에 결과가 붙을 수 있다 (1/2 감사 30)
+    return {"path": str(path), "sha256": hashlib.sha256(data).hexdigest(), "grade": grade, "reasons": reasons,
             "signals": signals, "capabilities": lines, "notes": notes,
             "api_calls": emu.get("api_calls") if emu else None}
 

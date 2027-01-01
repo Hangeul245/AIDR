@@ -108,8 +108,8 @@ class Requests:
             raise ConfirmError
         if self.clock() - data["created"] >= REQUEST_SECONDS:
             raise ConfirmError
-        sha = data.pop("sha256","")
-        data["sha256_prefix"] = sha[:12]
+        sha = data.pop("sha256", None) or ""   # 읽지 못한 파일은 해시가 None으로 저장된다 (1/2 검증 11)
+        data["sha256_prefix"] = sha[:12] if isinstance(sha, str) else ""
         return data
     
     def _read(self, req_id) -> dict:
@@ -132,12 +132,15 @@ class Requests:
         if choice not in CHOICES:
             raise ConfirmError("결과 미상") from None  # choice가 CHOICES 아니면 ConfirmError
         data = self._read(req_id)
+        sha = data.get("sha256") if isinstance(data.get("sha256"), str) else ""
+        if choice == "run_once" and not sha:
+            raise ConfirmError("읽지 못한 파일(해시 없음)은 1회 실행을 허용할 수 없음")
         try:
-            AuditLog(self.log_path).write("confirm", {"sha256": data["sha256"][:12], "choice": choice})
+            AuditLog(self.log_path).write("confirm", {"sha256": sha[:12], "choice": choice})
         except (OSError, ValueError, KeyError, TypeError):
             raise ConfirmError("기록을 남기지 못해 허용하지 않음") from None        # 요청 읽기(show와 같은 확인) → 로그 먼저: AuditLog(log).write("confirm", {"sha256": 앞12, "choice": choice})
         # 로그 실패면 ConfirmError (허용 안 함)
         if choice == "run_once":
-            self.allow.grant(data["sha256"])      # run_once면 allow.grant(sha256)
+            self.allow.grant(sha)      # run_once면 allow.grant(sha256)
         (self.folder / f"{req_id}.json").unlink(missing_ok=True)
         return choice     # 요청 파일 지우기 (두 번 답하기 막기) → choice 반환

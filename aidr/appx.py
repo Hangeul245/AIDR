@@ -79,14 +79,18 @@ def problem(path: str, signer, packages: dict) -> str | None:
     if root is None:
         return "Store 앱 폴더가 아님"
     key = ("blockmap", root)
-    if key not in packages:
-        packages[key] = read_blockmap(root)
-    why = blockmap_problem(path, root, packages[key])
+    bm = packages.get(key)
+    if bm is None:
+        bm = read_blockmap(root)
+        if not isinstance(bm, str):
+            packages[key] = bm   # 읽기에 성공한 것만 기억한다. 설치 중이라 못 읽은 것까지 남기면 계속 막혔다 (10차 검증 1)
+    why = blockmap_problem(path, root, bm)
     if why:
         return why
-    if root not in packages:
-        packages[root] = signer.package(root)
-    pkg = packages[root]
+    pkg = packages.get(root) or signer.package(root)
+    if pkg["status"] == "Ok":
+        packages[root] = pkg   # Ok만 기억한다. 목록에 없음·확인 실패·설치 중(Servicing 등)을 남기면
+                               # guard를 다시 켤 때까지 그 앱이 막혔다 (9차 검증 1, 10차 검증 1)
     if pkg["status"] != "Ok":
         return f"패키지 상태 {pkg['status'] or '확인 실패'}"
     if pkg["bm"] != "yes":

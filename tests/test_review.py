@@ -30,7 +30,7 @@ def review_file(tmp_path, monkeypatch):
     f.write_text("hello", encoding="utf-8")
     calls = []
 
-    def partial(rules, path, timeout=10, info=None, body_end=None):
+    def partial(rules, path, timeout=10, info=None, body_end=None, data=None):
         calls.append(path)
         info["partial"] = True
         return []

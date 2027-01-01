@@ -6,9 +6,11 @@
 """
 import base64
 import json
+import queue
 import re
 import subprocess
 import threading
+import time
 
 # Microsoft 루트 인증서 지문. guard --baseline이 찍는 루트 분포로 확인한다
 MS_ROOTS = frozenset({
@@ -29,7 +31,7 @@ $out.AutoFlush = $true
 while ($null -ne ($line = $in.ReadLine())) {
   if ($line -eq 'APPXLOAD') {
     $c = -1
-    try { $pk = @{}; foreach ($x in (Get-AppxPackage -AllUsers)) { if ($x.InstallLocation) { $pk[$x.InstallLocation.ToLower()] = $x } }; $c = $pk.Count } catch { }
+    try { $t = @{}; foreach ($x in (Get-AppxPackage -AllUsers)) { if ($x.InstallLocation) { $t[$x.InstallLocation.ToLower()] = $x } }; $pk = $t; $c = $pk.Count } catch { $pk = $null }
     $out.WriteLine((@{count = $c} | ConvertTo-Json -Compress))
     continue
   }
@@ -37,8 +39,20 @@ while ($null -ne ($line = $in.ReadLine())) {
     $a = @{status = 'Error'; kind = ''; signer = ''; root = ''; bm = 'no'}
     try {
       $root = $line.Substring(5)
-      if ($null -eq $pk) { $pk = @{}; foreach ($x in (Get-AppxPackage -AllUsers)) { if ($x.InstallLocation) { $pk[$x.InstallLocation.ToLower()] = $x } } }
+      if ($null -eq $pk) {
+        try { $t = @{}; foreach ($x in (Get-AppxPackage -AllUsers)) { if ($x.InstallLocation) { $t[$x.InstallLocation.ToLower()] = $x } }; $pk = $t }
+        catch { $a.status = 'NoList'; $out.WriteLine(($a | ConvertTo-Json -Compress)); continue }
+      }
       $p = $pk[$root.ToLower()]
+      if (-not $p -or [string]$p.Status -ne 'Ok') {
+        # 시작 뒤 설치·업데이트된 패키지(버전이 붙은 새 폴더)는 목록에 없다. 그 패키지 이름만 다시 조회 (9차 검증 1)
+        # 목록에 있어도 Ok가 아니면(설치·업데이트 처리 중 등) 지금 상태를 다시 본다 (10차 검증 1)
+        try {
+          $name = (Split-Path $root -Leaf).Split('_')[0]
+          foreach ($x in (Get-AppxPackage -AllUsers -Name $name)) { if ($x.InstallLocation) { $pk[$x.InstallLocation.ToLower()] = $x } }
+          $p = $pk[$root.ToLower()]
+        } catch { }
+      }
       if ($p) { $a.status = [string]$p.Status; $a.kind = [string]$p.SignatureKind } else { $a.status = 'NotFound' }
       $sig = [IO.File]::ReadAllBytes((Join-Path $root 'AppxSignature.p7x'))
       if ($sig.Length -gt 4 -and [Text.Encoding]::ASCII.GetString($sig, 0, 4) -eq 'PKCX') {
@@ -109,24 +123,146 @@ def problem(sig: dict) -> str | None:
     return None
 
 
+TURN_WAIT = 4    # 서명 확인 차례를 기다리는 최대 초
+REPLY_WAIT = 4   # 차례를 얻은 뒤 PowerShell 답을 기다리는 최대 초. 둘을 합쳐도 드라이버가 스스로 막는 10초보다 짧게
+LOAD_WAIT = 120  # guard 시작 때 Store 앱 패키지 목록 읽기 (포트 연결 전이라 길어도 됨)
+STORE_BACKOFF = 600   # 목록 읽기가 실패하면 이만큼(초) Store 앱 확인은 바로 막고 목록을 다시 읽지 않는다 (7차 검증 3)
+
+
+class SignerBusy(SignerError):
+    pass
+
+
+class SignerTimeout(SignerBusy):
+    """답을 기다리다 시간이 다 됨 (바로 실패와 구분: 시작 때 다시 시도할지 정하려고)"""
+
+
+def _launch(script=None):
+    enc = base64.b64encode((script or PS_SCRIPT).encode("utf-16-le")).decode("ascii")
+    return subprocess.Popen(
+        ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+         "-EncodedCommand", enc],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, encoding="utf-8", bufsize=1)
+
+
 class Signer:
-    def __init__(self):
-        enc = base64.b64encode(PS_SCRIPT.encode("utf-16-le")).decode("ascii")
-        self._proc = subprocess.Popen(
-            ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-EncodedCommand", enc],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8", bufsize=1)
+    """상주 PowerShell 하나와 한 줄씩 주고받는다. 한 번에 하나만.
+
+    guard는 파일을 잡은 채 부르므로 어디서도 끝없이 기다리지 않는다 (3·4차 검증):
+    차례는 TURN_WAIT, 답은 REPLY_WAIT까지. 답이 안 오면 작업 프로세스를 끝내고 새로 띄운 뒤 SignerBusy.
+    """
+
+    def __init__(self, launch=_launch):
+        self._launch = launch
         self._lock = threading.Lock()
+        self._warm = False      # warm_packages를 한 번 했으면 다시 띄운 뒤에도 Store 앱 목록을 다시 읽는다
+        self._loading = False   # 뒤에서 목록을 다시 읽는 중. 그동안 온 요청은 바로 SignerBusy (6차 검증 1)
+        self.load_failed = False
+        self._no_store_until = 0.0   # 이 시각(monotonic)까지 Store 앱 확인은 바로 SignerBusy
+        self.restarts = 0
+        self._start()
+
+    def _start(self):
+        self._proc = self._launch()
+        self._replies = queue.Queue()
+        threading.Thread(target=self._read, args=(self._proc, self._replies), daemon=True).start()
+
+    @staticmethod
+    def _read(proc, replies):
+        """작업 프로세스의 답을 줄마다 큐에 넣는다 (readline이 멈춰도 부르는 쪽은 기다리는 시간을 정할 수 있게)."""
+        try:
+            for line in iter(proc.stdout.readline, ""):
+                replies.put(line)
+        except (OSError, ValueError):
+            pass
+        replies.put(None)   # 끝남
+
+    def _restart(self, rewarm=True):
+        """멈췄거나 죽은 작업 프로세스를 새로 띄운다 (차례를 가진 채 부른다). 띄우기에 실패하면 다음 요청에서 다시 해 본다."""
+        self.restarts += 1
+        try:
+            self._proc.kill()
+        except OSError:
+            pass
+        try:
+            self._start()
+        except OSError:
+            return
+        if rewarm and self._warm and not self._loading and time.monotonic() >= self._no_store_until:
+            # 새 프로세스는 Store 앱 목록이 비어 있다. 뒤에서 LOAD_WAIT까지 다시 읽고, 그동안 온 요청은
+            # 바로 SignerBusy(검토 필요로 막고 기록)가 된다 (5차 검증 2: 4초 안에 못 읽으면 영영 못 채우던 것).
+            # 목록 읽기는 하나만 예약한다. 그 사이 끼어든 요청이 4초 제한으로 또 다시 띄우던 것 (6차 검증 1)
+            self._loading = True
+            try:
+                threading.Thread(target=self._load, daemon=True).start()
+            except RuntimeError:
+                self._loading = False   # 스레드를 못 띄우면 표시가 남아 영영 막히던 것 (7차 검증 2)
+
+    def _load(self):
+        """목록 읽기에 실패하면 다시 띄우되 또 읽지는 않는다 (rewarm=False: 늘 죽는 프로세스에서 끝없이 반복하지 않게)."""
+        try:
+            self._loaded(self._ask("APPXLOAD", LOAD_WAIT, turn=LOAD_WAIT, rewarm=False, loading=True))
+        except SignerError:
+            self._store_failed()
+        finally:
+            self._loading = False
+
+    def _loaded(self, reply):
+        """APPXLOAD 답 → 개수. PowerShell이 못 읽었다고(-1) 답한 것도 실패로 친다 (8차 검증 1). 성공하면 막기를 푼다."""
+        try:
+            count = int(json.loads(reply).get("count", -1))
+        except (ValueError, AttributeError, TypeError):
+            count = -1
+        if count < 0:
+            self._store_failed()
+        else:
+            self._no_store_until = 0.0
+        return count
+
+    def _store_failed(self):
+        """목록을 못 읽었다: 한동안 Store 앱 확인은 바로 막는다. 그때마다 목록을 다시 읽느라 (최대 2분)
+        서명 확인이 필요한 다른 실행까지 막던 것 (7차 검증 3)."""
+        self.load_failed = True
+        self._no_store_until = time.monotonic() + STORE_BACKOFF
+
+    def _ask(self, line, wait=None, turn=None, rewarm=True, loading=False):
+        store = line.startswith("APPX|")
+        if store and time.monotonic() < self._no_store_until:
+            raise SignerBusy("Store 앱 목록을 읽지 못해 잠시 Store 앱 확인을 막음")
+        if self._loading and not loading:
+            raise SignerBusy("Store 앱 목록을 다시 읽는 중")
+        if not self._lock.acquire(timeout=turn or TURN_WAIT):
+            raise SignerBusy("서명 확인 차례를 기다리다 시간 초과")
+        if store and self._loading and not loading:
+            # 표시가 켜지기 전부터 기다리던 Store 앱 요청이 목록 읽기보다 먼저 차례를 얻은 경우 (7차 검증 1).
+            # 목록 없이 물으면 4초를 넘겨 또 다시 띄운다. 일반 확인은 목록이 필요 없어 그대로 보낸다
+            self._lock.release()
+            raise SignerBusy("Store 앱 목록을 다시 읽는 중")
+        try:
+            try:
+                if self._proc.poll() is not None:
+                    raise OSError("끝남")
+                self._proc.stdin.write(line + "\n")
+                self._proc.stdin.flush()
+            except (OSError, ValueError):
+                # 스스로 죽었거나 쓰기가 실패함 → 다시 띄운다. 오류만 내면 guard를 다시 켤 때까지 계속 막혔다 (5차 검증 1·3)
+                self._restart(rewarm)
+                raise SignerBusy("서명 확인 작업 프로세스가 끝나 다시 띄움") from None
+            try:
+                reply = self._replies.get(timeout=wait or REPLY_WAIT)
+            except queue.Empty:
+                self._restart(rewarm)   # 멈춘 작업 프로세스를 그대로 두면 다음 확인도 모두 막힌다
+                raise SignerTimeout("서명 확인 응답 시간 초과 (작업 프로세스를 다시 띄움)") from None
+            if reply is None:
+                self._restart(rewarm)
+                raise SignerBusy("서명 확인 작업 프로세스가 끝나 다시 띄움")
+            return reply
+        finally:
+            self._lock.release()
 
     def check(self, path) -> dict:
-        line = str(path).replace("\r", "").replace("\n", "")
-        with self._lock:
-            if self._proc.poll() is not None:
-                raise SignerError("서명 확인 작업 프로세스가 끝남")
-            self._proc.stdin.write(line + "\n")
-            self._proc.stdin.flush()
-            reply = self._proc.stdout.readline()
+        reply = self._ask(str(path).replace("\r", "").replace("\n", ""))
         try:
             return _clean(json.loads(reply))
         except (ValueError, AttributeError):
@@ -134,28 +270,29 @@ class Signer:
 
     def warm_packages(self) -> int:
         """설치된 Store 앱 패키지 목록을 한 번 읽어 둔다 (guard 시작 때, 포트 연결 전). 읽은 개수, 실패면 -1"""
-        with self._lock:
-            if self._proc.poll() is not None:
-                raise SignerError("서명 확인 작업 프로세스가 끝남")
-            self._proc.stdin.write("APPXLOAD\n")
-            self._proc.stdin.flush()
-            reply = self._proc.stdout.readline()
-        try:
-            return int(json.loads(reply).get("count", -1))
-        except (ValueError, AttributeError, TypeError):
-            return -1
+        self._warm = True
+        for _ in range(2):   # 시작 때 한 번 실패로 10분 막지 않게 한 번 더 (8차 검증 2). 처음 것이 죽었으면 새로 띄운 것으로
+            try:
+                count = self._loaded(self._ask("APPXLOAD", LOAD_WAIT, rewarm=False))
+            except SignerTimeout:
+                self._store_failed()
+                return -1   # 시간 초과는 다시 해도 또 LOAD_WAIT를 다 기다린다 → 한 번으로 끝 (9차 검증 2: 시작이 4분 늦던 것)
+            except (SignerError, OSError):
+                self._store_failed()
+                count = -1
+            if count >= 0:
+                return count
+        return -1
 
     def package(self, root) -> dict:
         """Store 앱 패키지: 상태(Status), 서명 종류, 패키지 서명(p7x) 서명자·루트 지문, 블록 해시 목록이 서명과 맞는지(bm)"""
-        line = "APPX|" + str(root).replace("\r", "").replace("\n", "")
-        with self._lock:
-            if self._proc.poll() is not None:
-                raise SignerError("서명 확인 작업 프로세스가 끝남")
-            self._proc.stdin.write(line + "\n")
-            self._proc.stdin.flush()
-            reply = self._proc.stdout.readline()
+        reply = self._ask("APPX|" + str(root).replace("\r", "").replace("\n", ""))
         try:
             data = json.loads(reply)
+            if data.get("status") == "NoList":
+                # 목록을 못 읽어 판정할 수 없음. 결과로 돌려주면 appx가 그 앱을 '의심'으로 기억해 계속 막는다 (8차 검증 1)
+                self._store_failed()
+                raise SignerBusy("Store 앱 목록을 읽지 못해 잠시 Store 앱 확인을 막음")
             out = {k: re.sub(r"[^A-Za-z]", "", str(data.get(k) or ""))[:30] for k in ("status", "kind", "bm")}
             out["signer"] = str(data.get("signer") or "")[:300]
             out["root"] = re.sub(r"[^0-9A-Fa-f]", "", str(data.get("root") or "")).upper()
@@ -165,7 +302,10 @@ class Signer:
 
     def close(self) -> None:
         if self._proc.poll() is None:
-            self._proc.stdin.close()
+            try:
+                self._proc.stdin.close()
+            except OSError:
+                pass
             try:
                 self._proc.wait(3)
             except subprocess.TimeoutExpired:

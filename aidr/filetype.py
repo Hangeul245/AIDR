@@ -23,26 +23,32 @@ DOC_LIKE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".pdf", ".txt",
                  ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".hwp", ".mp3", ".mp4"}
 
 
-def _is_pe(head: bytes, path: Path) -> bool:
+def _is_pe(head: bytes, path: Path, data=None) -> bool:
     """MZ로 시작하고, 0x3c 위치(e_lfanew)가 가리키는 곳에 PE\\0\\0 서명이 있으면 PE."""
     if len(head) < 0x40:
         return False
     e_lfanew = int.from_bytes(head[0x3C:0x40], "little")
-    if e_lfanew < 0x40 or e_lfanew > path.stat().st_size - 4:
+    size = len(data) if data is not None else path.stat().st_size
+    if e_lfanew < 0x40 or e_lfanew > size - 4:
         return False
+    if data is not None:
+        return data[e_lfanew:e_lfanew + 4] == b"PE\x00\x00"
     with open(path, "rb") as f:
         f.seek(e_lfanew)
         return f.read(4) == b"PE\x00\x00"
 
 
-def identify(path: Path) -> str:
-    """파일 형식을 문자열로 돌려준다. 파일을 실행하지 않고 앞부분만 읽는다."""
+def identify(path: Path, data=None) -> str:
+    """파일 형식을 문자열로 돌려준다. 파일을 실행하지 않고 앞부분만 읽는다. data를 주면 파일을 다시 열지 않는다."""
     path = Path(path)
-    with open(path, "rb") as f:
-        head = f.read(512)
+    if data is not None:
+        head = data[:512]
+    else:
+        with open(path, "rb") as f:
+            head = f.read(512)
 
     if head[:2] == b"MZ":
-        return "pe" if _is_pe(head, path) else "mz"   # mz = MZ로 시작하지만 PE 서명 없음
+        return "pe" if _is_pe(head, path, data) else "mz"   # mz = MZ로 시작하지만 PE 서명 없음
     for magic, name in MAGIC:
         if head.startswith(magic):
             return name
