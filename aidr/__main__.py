@@ -354,7 +354,8 @@ def _guard(args):
             print(f"차단 → 확인 요청 {req_id}  (1회 실행: python -m aidr confirm answer {req_id} run_once)", flush=True)
 
         n = signer.warm_packages()   # 첫 Store 앱 확인이 10초를 넘겨 막히지 않게 미리
-        print(f"Store 앱 패키지 {n}개 읽음" if n >= 0 else "Store 앱 패키지 목록을 못 읽음 (Store 앱 파일은 확인 실패로 막힐 수 있음)", flush=True)
+        if n < 0:
+            print("경고: Store 앱 패키지 목록을 못 읽음 (Store 앱 파일은 확인 실패로 막힐 수 있음)", file=sys.stderr, flush=True)
         port = fltport.Port()
         try:
             port.connect()
@@ -376,7 +377,8 @@ def _guard(args):
                                  own=own, known=known)
         worker = threading.Thread(target=guard.run, daemon=True)
         worker.start()
-        print(f"실행 검사 시작, 기준선 {len(base.items)}개 (Ctrl+C로 끝)", flush=True)
+        store = f", Store 앱 패키지 {n}개" if n >= 0 else ""
+        print(f"실행 검사 시작, 기준선 {len(base.items)}개{store} (Ctrl+C로 끝)", flush=True)
         try:
             while worker.is_alive():
                 worker.join(1)
