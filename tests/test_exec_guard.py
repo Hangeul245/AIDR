@@ -237,6 +237,23 @@ def test_signed_new_exe_is_allowed_then_scanned_later():
     assert rec and rec[0]["verdict"] == "악성"
 
 
+def test_late_result_after_stop_is_not_recorded():
+    import threading
+    import time
+    gate = threading.Event()
+
+    def slow(p):
+        gate.wait(2)
+        return res("검토 필요", str(p))
+
+    guard, rec, _ = make(scan=slow, sigs={"app.exe": OTHER})
+    assert guard.judge("C:\\Program Files\\App\\app.exe") == (True, None)
+    guard.stop()
+    gate.set()
+    time.sleep(0.2)
+    assert rec == []
+
+
 def test_known_bad_hash_blocks_even_if_signed():
     guard, _, _ = make(sigs={"block_me.exe": MS}, known=lambda s, p: res("악성", p))
     ok, result = guard.judge("C:\\dr\\block_me.exe")

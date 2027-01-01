@@ -93,17 +93,13 @@ def test_js_never_parses_html():
         assert bad not in dashboard.APP_JS
 
 
-def test_build_ui(tmp_path):
-    dist = dashboard.build_ui(tmp_path / "dist")
-    assert (dist / "app.js").read_text(encoding="utf-8") == dashboard.APP_JS
-    html = (dist / "index.html").read_text(encoding="utf-8")
-    assert "<script src=app.js></script>" in html and "aidr-data" not in html
-
-
-def test_committed_ui_is_up_to_date():
+def test_app_js_never_parses_html():
     from pathlib import Path
     dist = Path(__file__).resolve().parent.parent / "ui" / "dist"
-    assert (dist / "app.js").read_text(encoding="utf-8") == dashboard.APP_JS
+    for name in ("app.js", "confirm.js"):
+        js = (dist / name).read_text(encoding="utf-8")
+        for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
+            assert bad not in js, (name, bad)
 
 
 def test_scan_command_saves_history_and_dashboard_json(tmp_path, capsys):

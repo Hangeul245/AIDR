@@ -4,9 +4,10 @@ python -m aidr scan <폴더> [--hashes 목록 ...] [--rules 규칙] [--models �
 python -m aidr watch [<폴더> ...] [--quarantine] [--no-extra-rules] [--decoys] [--procs]   (새 파일 감시, 기본 Downloads, Ctrl+C로 끝)
 python -m aidr decoy plant <폴더>... | list | check | remove [<폴더>...] | forget <미끼 경로>...   (미끼 파일)
 python -m aidr review list | decided | decide <해시 앞자리> 정상|악성 | undo <해시 앞자리>   (검토 대기열)
-python -m aidr dashboard [--days 7] [--out 대시보드.html | --json | --build-ui ui/dist]   (검사 기록 대시보드)
+python -m aidr dashboard [--days 7] [--out 대시보드.html | --json]   (검사 기록 대시보드)
 python -m aidr guard [--baseline] [--hashes 목록 ...] [--no-extra-rules]   (Minifilter 실행 검사, 관리자 권한, VM에서만)
-python -m aidr quarantine list | restore <격리 ID>
+python -m aidr quarantine list | restore <격리 ID> | add <파일> [--reason 이유]
+python -m aidr state   (앱 화면용 JSON: 검사 기록, 격리함, 검토 대기, 감시 기록)
 python -m aidr update   (MalwareBazaar 해시 목록 갱신)
 python -m aidr rules-update   (YARA Forge core 규칙 받기, 저장소 밖 C:\airm\rules)
 python -m aidr features <폴더> --out 특징.jsonl [--limit N] [--label 0] [--recursive]   (PE 특징 추출 + 요약)
@@ -104,12 +105,15 @@ def main(argv=None) -> int:
     dash.add_argument("--days", type=int, default=7)
     dash.add_argument("--out", type=Path, help="대시보드 HTML 파일 경로")
     dash.add_argument("--json", action="store_true", help="화면 데이터 JSON을 출력 (앱에서 부를 때)")
-    dash.add_argument("--build-ui", type=Path, help="Tauri 화면 파일(index.html, app.js)을 만들 폴더")
     dash.add_argument("--history", type=Path, help=argparse.SUPPRESS)
 
-    q = sub.add_parser("quarantine", help="격리 목록 보기, 복구")
-    q.add_argument("action", choices=["list", "restore"])
-    q.add_argument("qid", nargs="?", help="restore할 격리 ID")
+    q = sub.add_parser("quarantine", help="격리 목록 보기, 복구, 파일 격리")
+    q.add_argument("action", choices=["list", "restore", "add"])
+    q.add_argument("qid", nargs="?", help="restore: 격리 ID, add: 격리할 파일")
+    q.add_argument("--reason", default="사용자가 격리", help="add: 격리 이유")
+    st = sub.add_parser("state", help="앱 화면용 상태 JSON (검사 기록, 격리함, 검토 대기, 감시 기록)")
+    st.add_argument("--days", type=int, default=7)
+    st.add_argument("--history", type=Path, help=argparse.SUPPRESS)
     sub.add_parser("update", help="MalwareBazaar 해시 목록 갱신")
     sub.add_parser("rules-update", help="YARA Forge core 규칙 받기 (저장소 밖)")
 
@@ -157,14 +161,22 @@ def main(argv=None) -> int:
     if args.command == "quarantine":
         from aidr import quarantine
         if args.action == "list":
-            for item in quarantine.list_items():
+            for item in quarantine.list_items(quarantine.DEFAULT_DIR):
                 print(item.get("id"), item.get("quarantined_at", ""), Path(item.get("original_path", "?")).name, item.get("reason", ""))
             return 0
         if not args.qid:
-            print("restore에는 격리 ID가 필요함", file=sys.stderr)
+            print("restore에는 격리 ID, add에는 파일이 필요함", file=sys.stderr)
             return 2
+        if args.action == "add":
+            try:
+                qid = quarantine.quarantine(Path(args.qid), quarantine.DEFAULT_DIR, reason=args.reason)
+            except (quarantine.QuarantineError, OSError) as e:
+                print(f"격리 실패: {e if isinstance(e, quarantine.QuarantineError) else type(e).__name__}", file=sys.stderr)
+                return 1
+            print(f"격리 완료: {qid}")
+            return 0
         try:
-            target = quarantine.restore(args.qid)
+            target = quarantine.restore(args.qid, quarantine.DEFAULT_DIR)
         except quarantine.QuarantineError as e:
             print(f"복구 실패: {e}", file=sys.stderr)
             return 1
@@ -172,6 +184,9 @@ def main(argv=None) -> int:
         return 0
     if args.command == "isr":
         return _isr(args)
+    if args.command == "state":
+        print(json.dumps(_state(args), ensure_ascii=False))
+        return 0
     if args.command == "features":
         from aidr import pe_features  # thrember가 무거워서 이 명령에서만 불러온다
         if not args.folder.is_dir():
@@ -383,7 +398,7 @@ def _guard(args):
             while worker.is_alive():
                 worker.join(1)
         except KeyboardInterrupt:
-            pass
+            guard.stop()
         finally:
             port.close()
             if cache is not None:
@@ -475,11 +490,44 @@ def _watch(args):
     return 0
 
 
+def _clean(text):
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+def _state(args):
+    """앱이 한 번에 받아 가는 화면 데이터. 파일 이름·경로는 제어 문자를 ?로 바꿔서 넘긴다."""
+    from aidr import dashboard, history, quarantine
+    status = dashboard.engine_status(DEFAULT_HASHES, [DEFAULT_RULES, *DEFAULT_EXTRA_RULES], DEFAULT_MODELS, feeds.DEFAULT_OUT)
+    data = {"dashboard": dashboard.build(history.load(args.history), days=args.days, status=status)}
+    quar = []
+    for item in quarantine.list_items(quarantine.DEFAULT_DIR):
+        path = _clean(item.get("original_path", "?"))
+        quar.append({"id": _clean(item.get("id", "")), "name": Path(path).name, "path": path,
+                     "at": _clean(item.get("quarantined_at", "")), "reason": _clean(item.get("reason", "")),
+                     "size": item.get("size"), "broken": "error" in item})
+    data["quarantine"] = sorted(quar, key=lambda q: q["at"], reverse=True)
+    waiting, decided = [], []
+    try:
+        reviews = _reviews()
+        for sha, i in reviews.items.items():
+            row = {"sha": sha, "name": i["name"], "grade": i["grade"], "reasons": i["reasons"], "count": i["count"],
+                   "first_seen": i["first_seen"], "last_seen": i.get("last_seen", ""),
+                   "decision": i.get("decision"), "decided_at": i.get("decided_at", ""), "log_ok": reviews.matches_log(sha)}
+            (decided if row["decision"] else waiting).append(row)
+    except Exception:
+        data["review_error"] = True
+    data["review_waiting"] = sorted(waiting, key=lambda r: r["last_seen"], reverse=True)
+    data["review_decided"] = sorted(decided, key=lambda r: r["decided_at"], reverse=True)[:50]
+    try:
+        lines = (cache_dir() / "watch.log").read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+    except OSError:
+        lines = []
+    data["watch_log"] = [_clean(x) for x in reversed(lines)]
+    return data
+
+
 def _dashboard(args):
     from aidr import dashboard, history
-    if args.build_ui:
-        print(f"화면 파일 → {dashboard.build_ui(args.build_ui)}")
-        return 0
     status = dashboard.engine_status(DEFAULT_HASHES, [DEFAULT_RULES, *DEFAULT_EXTRA_RULES], DEFAULT_MODELS, feeds.DEFAULT_OUT)
     data = dashboard.build(history.load(args.history), days=args.days, status=status)
     if args.json:

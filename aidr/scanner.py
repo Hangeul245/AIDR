@@ -83,7 +83,11 @@ def _inspect(result: dict, evidence: dict, path: Path, rules, model) -> None:
         big = _inspect_big(path) if result["file_type"] == "pe" and result["size"] > MAX_BYTES else None
         if rules is not None:
             _collect_yara(evidence, path, rules, big)
-        if result["file_type"] != "pe":
+        if result["file_type"] == "mz":
+            # MZ로 시작하는데 PE 서명이 없다 = 실행 파일 흉내 또는 깨진 실행 파일. 구조를 못 봤으니 정상으로 넘기지 않는다 (1/2 결정)
+            evidence["broken_pe"] = "MZ로 시작하지만 PE 서명 없음"
+            evidence["ml_not_run"] = "안 함 (PE 구조 깨짐)"
+        elif result["file_type"] != "pe":
             evidence["ml_not_run"] = "안 함 (PE 아님)"
         elif model is None:
             evidence["ml_not_run"] = "안 함 (모델 없음)"

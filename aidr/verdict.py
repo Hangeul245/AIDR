@@ -27,6 +27,7 @@ def decide(evidence):
       extract_error: str           (스크립트·매크로 검사 실패)
       inflated: int                (64MB 넘는 PE의 큰 영역이 거의 비어 있음 = 크기 부풀리기 흔적, 바이트)
       ml_body_only: int            (큰 PE라 본체만 ML에 넣음, 뺀 덧붙은 데이터 바이트. 등급에는 영향 없음)
+      broken_pe: str               (MZ로 시작하지만 PE 구조가 없음 → 검토 필요)
     """
     grade = "정상"
     reasons, signals = [], list(evidence.get("weak", []))
@@ -64,7 +65,7 @@ def decide(evidence):
         else:
             signals.append(f"크기 부풀리기 흔적: 거의 빈 영역 {mb}MB")
 
-    for key, label in (("yara_error", "YARA 검사 실패"), ("yara_partial", "YARA 부분 검사"), ("ml_error", "ML 판정 실패"),
+    for key, label in (("broken_pe", "실행 파일 구조 깨짐"), ("yara_error", "YARA 검사 실패"), ("yara_partial", "YARA 부분 검사"), ("ml_error", "ML 판정 실패"),
                        ("extract_error", "스크립트·매크로 검사 실패")):
         if evidence.get(key):
             grade = raise_to(grade, "검토 필요")
@@ -88,6 +89,8 @@ def checks(evidence):
     out = []
     if "hash_match" in evidence:
         out.append("악성 해시 목록: " + ("일치" if evidence["hash_match"] else "불일치"))
+    if evidence.get("broken_pe"):
+        out.append("PE 구조: 깨짐 (" + evidence["broken_pe"] + ")")
     skipped = "건너뜀 (해시 일치)" if evidence.get("hash_match") else None
 
     if "yara" in evidence:

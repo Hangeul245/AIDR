@@ -1,8 +1,7 @@
 """대시보드 (5주차 검사·리포트 화면, 12/17 2차: IDS 관리자 화면 참고). 검사 기록 → 개요 / 탐지 / 검사 기록 세 화면.
 
-- 같은 JS(APP_JS)로 두 가지를 만든다
-  1. 정적 HTML 하나 (python -m aidr dashboard --out 파일.html): 데이터를 페이지 안에 넣고 브라우저로 연다
-  2. Tauri 앱 화면 (python -m aidr dashboard --build-ui ui/dist): 데이터는 앱이 파이썬을 불러 받아 온다
+- 정적 HTML 하나 (python -m aidr dashboard --out 파일.html): 데이터를 페이지 안에 넣고 브라우저로 연다
+- Tauri 앱 화면은 1/1부터 ui/dist에 따로 있다 (앱 화면 7개로 늘리면서 분리). 데이터는 python -m aidr state로 받는다
 - 화면에 넣는 글자는 전부 textContent로만 넣는다 (innerHTML 안 씀). 그래프도 SVG 요소를 직접 만든다
 - 외부 파일·라이브러리·네트워크 없음. 정적 HTML은 CSP에 스크립트 해시만 허용
 - 2차에서 늘린 것 (Wazuh·Security Onion·CrowdStrike 콘솔 참고)
@@ -626,13 +625,3 @@ def render_html(data):
             f"<script id=aidr-data type=application/json>{_safe_json(data)}</script>"
             f"<script>{APP_JS}</script></body></html>")
 
-
-def build_ui(dist):
-    """Tauri 앱 화면 파일 (index.html + app.js). 데이터는 앱이 파이썬에서 받아 온다."""
-    dist = Path(dist)
-    dist.mkdir(parents=True, exist_ok=True)
-    (dist / "index.html").write_text(
-        "<!DOCTYPE html><html lang=ko><head><meta charset=utf-8><title>AIDR</title>"
-        f"<style>{STYLE}</style></head><body>{BODY}<script src=app.js></script></body></html>", encoding="utf-8")
-    (dist / "app.js").write_text(APP_JS, encoding="utf-8")
-    return dist

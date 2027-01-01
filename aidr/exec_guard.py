@@ -84,6 +84,7 @@ class Guard:
         self.own = set(own)
         self.warn = warn or (lambda text: print(text, flush=True))
         self.known = known      # (sha256, 경로) → 이미 아는 결과 또는 None
+        self.stopping = False   # 끄는 중: 뒤쪽 검사가 끊겨서 나온 결과는 기록하지 않는다
 
     def _windows(self, p):
         sha = self.sha256(Path(p))
@@ -135,7 +136,12 @@ class Guard:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def stop(self):
+        self.stopping = True
+
     def _record(self, result):
+        if self.stopping:
+            return
         with self._lock:
             self.record(result)
 

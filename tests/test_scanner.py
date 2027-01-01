@@ -92,6 +92,16 @@ def test_ml_skip_is_note_not_signal(tmp_path):
     assert r["notes"] == ["ML 대상 아님 (32비트 아님)"]
 
 
+def test_mz_only_broken_file_is_review_not_normal(tmp_path):
+    f = tmp_path / "broken.exe"
+    f.write_bytes(b"MZ" + b"\x00" * 200)
+    r = scanner.scan_file(f, set(), model=FakeModel(RuntimeError("불리면 안 됨")))
+    assert r["file_type"] == "mz"
+    assert r["verdict"] == "검토 필요"
+    assert "실행 파일 구조 깨짐: MZ로 시작하지만 PE 서명 없음" in r["reasons"]
+    assert "ML: 안 함 (PE 구조 깨짐)" in r["checks"]
+
+
 def test_ml_not_called_for_non_pe(tmp_path):
     f = tmp_path / "a.txt"
     f.write_text("hello", encoding="utf-8")
