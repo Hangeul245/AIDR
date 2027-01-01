@@ -25,6 +25,16 @@ $in = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $enc)
 $out = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), $enc)
 $out.AutoFlush = $true
 while ($null -ne ($line = $in.ReadLine())) {
+  if ($line.StartsWith('APPX|')) {
+    $a = @{status = 'Error'; kind = ''}
+    try {
+      $root = $line.Substring(5)
+      $p = Get-AppxPackage -AllUsers | Where-Object { $_.InstallLocation -eq $root } | Select-Object -First 1
+      if ($p) { $a.status = [string]$p.Status; $a.kind = [string]$p.SignatureKind } else { $a.status = 'NotFound' }
+    } catch { }
+    $out.WriteLine(($a | ConvertTo-Json -Compress))
+    continue
+  }
   $r = @{status = 'Error'; type = ''; signer = ''; root = ''}
   try {
     $s = Get-AuthenticodeSignature -LiteralPath $line
@@ -94,6 +104,21 @@ class Signer:
             return _clean(json.loads(reply))
         except (ValueError, AttributeError):
             raise SignerError("서명 확인 응답을 읽지 못함") from None
+
+    def package(self, root) -> dict:
+        """Store 앱 패키지의 무결성 상태(Status)와 서명 종류(SignatureKind). 영문자만 남긴다"""
+        line = "APPX|" + str(root).replace("\r", "").replace("\n", "")
+        with self._lock:
+            if self._proc.poll() is not None:
+                raise SignerError("서명 확인 작업 프로세스가 끝남")
+            self._proc.stdin.write(line + "\n")
+            self._proc.stdin.flush()
+            reply = self._proc.stdout.readline()
+        try:
+            data = json.loads(reply)
+            return {k: re.sub(r"[^A-Za-z]", "", str(data.get(k) or ""))[:30] for k in ("status", "kind")}
+        except (ValueError, AttributeError):
+            raise SignerError("패키지 확인 응답을 읽지 못함") from None
 
     def close(self) -> None:
         if self._proc.poll() is None:

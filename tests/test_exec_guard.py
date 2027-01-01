@@ -21,6 +21,9 @@ class Signer:
         self.sigs = sigs
         self.calls = []
 
+    def package(self, root):
+        return getattr(self, "pkg", {"status": "Ok", "kind": "Store"})
+
     def check(self, p):
         self.calls.append(p)
         sig = self.sigs.get(PureWindowsPath(str(p)).name.lower(), UNSIGNED)
@@ -278,3 +281,19 @@ def test_cached_review_needed_does_not_override_valid_signature():
 def test_cached_review_needed_unsigned_is_still_scanned_and_blocked():
     guard, _, _ = make(scan=lambda p: res("검토 필요", str(p)), known=lambda s, p: res("검토 필요", p))
     assert guard.judge("C:\\Users\\u\\big.exe")[0] is False
+
+
+def test_store_app_file_goes_to_package_check(monkeypatch):
+    seen = []
+    monkeypatch.setattr(g.appx, "problem", lambda p, signer, cache: seen.append(p) or None)
+    guard, _, _ = make()
+    p = "C:\\Program Files\\WindowsApps\\Microsoft.WindowsStore_1_x64__8wekyb3d8bbwe\\WinStore.App.dll"
+    assert guard.judge(p) == (True, None)
+    assert seen == [p] and guard.signer.calls == []
+
+
+def test_store_app_file_failing_check_is_blocked(monkeypatch):
+    monkeypatch.setattr(g.appx, "problem", lambda p, signer, cache: "파일이 블록 해시 목록과 다름")
+    guard, _, notes = make()
+    ok, result = guard.judge("C:\\Program Files\\WindowsApps\\Pkg_1\\a.dll")
+    assert ok is False and result["verdict"] == "의심" and "블록 해시" in result["reasons"][0]

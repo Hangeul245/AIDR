@@ -2,6 +2,7 @@
 
 - Windows 폴더: 기준선(설치 때 공식 서명으로 확인한 해시)에 있으면 바로 허용.
   없으면 서명 확인. Microsoft 서명 + Microsoft 루트 지문이면 허용하고 기준선에 추가, 조금이라도 이상하면 차단 + 확인
+- Store 앱(WindowsApps): 패키지 블록 해시 목록과 파일이 같고, 패키지가 Microsoft 서명(System·Store) + 상태 Ok면 허용. 아니면 의심 차단 + 확인 (appx.py)
 - 그 밖의 DLL: 서명이 유효하면 허용 (이번 실행 동안 기억), 서명이 없거나 이상하면 차단 + 확인 (DLL 끼워 넣기)
 - 그 밖의 실행 파일: 이미 아는 해시(악성 해시 목록·관리자 판정·검사 캐시)면 그 결과대로. 단 캐시가 '검토 필요'뿐이면 모르는 것으로 본다.
   처음 보는 파일은 서명이 유효하면 일단 허용하고 전체 검사는 뒤에서 (끝나서 막을 등급이면 기록, 캐시에 남아 다음 실행부터 차단).
@@ -17,7 +18,7 @@ import threading
 from collections import Counter
 from pathlib import Path
 
-from aidr import hashes
+from aidr import appx, hashes
 from aidr.fltport import path
 from aidr.grades import ORDER
 from aidr.signer import MS_SIGNER, official, problem
@@ -78,6 +79,7 @@ class Guard:
         self.sha256 = sha256
         self._lock = threading.Lock()   # 캐시·검토·허용권·기준선 파일을 한 번에 하나만 쓴다
         self._ok_dlls = set()
+        self._packages = {}   # Store 앱 패키지 상태 캐시
         self.own = set(own)
         self.known = known      # (sha256, 경로) → 이미 아는 결과 또는 None
 
@@ -97,6 +99,16 @@ class Guard:
         if self.baseline.known_path(p):
             why = "기준선 파일이 바뀜, " + why
         return suspect(p, sha, "의심", "Windows 폴더인데 " + why)
+
+    def _store(self, p):
+        sha = self.sha256(Path(p))
+        if sha in self._ok_dlls or sha in self.own:
+            return None
+        why = appx.problem(p, self.signer, self._packages)
+        if why is None:
+            self._ok_dlls.add(sha)
+            return None
+        return suspect(p, sha, "의심", "Store 앱 파일 확인 실패: " + why)
 
     def _dll(self, p):
         sha = self.sha256(Path(p))
@@ -128,7 +140,9 @@ class Guard:
     def judge(self, p: str):
         """(허용?, 결과)"""
         try:
-            if in_windows(p):
+            if appx.package_root(p):
+                result = self._store(p)
+            elif in_windows(p):
                 result = self._windows(p)
             elif p.lower().endswith(".dll"):
                 result = self._dll(p)
