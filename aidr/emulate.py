@@ -121,7 +121,12 @@ def capa_bytes(data: bytes):
         if _rules is None:
             if not CAPA_RULES.is_dir():
                 raise EmulateError("capa 규칙 없음")
-            _rules = capa.rules.get_rules([CAPA_RULES], enable_cache=False)
+            # cache_dir를 주지 않으면 capa가 캐시를 끈 상태에서도 %LOCALAPPDATA%\flare\capa\cache를 먼저 만든다.
+            # 격리 작업 프로세스(AppContainer)는 사용자 폴더에 못 써서 PermissionError가 났다 (1/1). 캐시는 안 쓰니 아무 폴더나 준다
+            rules = capa.rules.get_rules([CAPA_RULES], cache_dir=CAPA_RULES, enable_cache=False)
+            if not len(rules):
+                raise EmulateError("capa 규칙 없음")
+            _rules = rules
         vw = vivisect.VivWorkspace()
         vw.loadFromFd(io.BytesIO(data), fmtname="pe")   # 파일 경로 없이 바이트로
         vw.analyze()

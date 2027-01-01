@@ -76,3 +76,21 @@ def test_worker_error_strings_are_not_passed_through(monkeypatch):
     with pytest.raises(e.EmulateError) as info:
         e._run_in_worker("emulate", b"MZ", 10)
     assert "공격자" not in str(info.value)
+
+
+def test_capa_rules_never_use_default_cache_folder(monkeypatch, tmp_path):
+    """격리 작업 프로세스는 사용자 폴더에 못 쓴다. capa가 기본 캐시 폴더를 만들려고 하면 안 된다 (1/1 PermissionError)."""
+    capa_rules = pytest.importorskip("capa.rules")
+    pytest.importorskip("vivisect")
+    seen = {}
+
+    def fake_get_rules(paths, cache_dir=None, enable_cache=True, **kw):
+        seen.update(cache_dir=cache_dir, enable_cache=enable_cache)
+        raise RuntimeError("여기까지만")
+
+    monkeypatch.setattr(capa_rules, "get_rules", fake_get_rules)
+    monkeypatch.setattr(e, "CAPA_RULES", tmp_path)
+    monkeypatch.setattr(e, "_rules", None)
+    with pytest.raises(e.EmulateError):
+        e.capa_bytes(b"MZ")
+    assert seen["cache_dir"] is not None and seen["enable_cache"] is False
