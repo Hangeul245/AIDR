@@ -2,6 +2,9 @@ import base64
 import hashlib
 
 from aidr import appx
+from aidr.signer import MS_ROOTS
+
+ROOT = sorted(MS_ROOTS)[0]
 
 ROOT_WIN = "C:\\Program Files\\WindowsApps\\Microsoft.WindowsStore_1_x64__8wekyb3d8bbwe"
 
@@ -27,8 +30,8 @@ def make(tmp_path, data=b"x" * 70000, listed=None, method=appx.SHA256):
 
 
 class Signer:
-    def __init__(self, status="Ok", kind="Store"):
-        self.pkg = {"status": status, "kind": kind}
+    def __init__(self, status="Ok", kind="Developer", bm="yes", root=ROOT):
+        self.pkg = {"status": status, "kind": kind, "bm": bm, "root": root, "signer": "CN=Microsoft Corporation"}
         self.calls = 0
 
     def package(self, root):
@@ -75,9 +78,10 @@ def test_blockmap_unknown_hash_method(tmp_path):
 def test_problem_needs_ok_microsoft_package(tmp_path, monkeypatch):
     root, f = make(tmp_path)
     monkeypatch.setattr(appx, "package_root", lambda p: root)
-    assert appx.problem(f, Signer(), {}) is None
+    assert appx.problem(f, Signer(), {}) is None   # Developer로 설치돼도 Microsoft 루트면 통과
     assert appx.problem(f, Signer(status="Tampered"), {}) == "패키지 상태 Tampered"
-    assert "Microsoft 서명 패키지가 아님" in appx.problem(f, Signer(kind="Developer"), {})
+    assert appx.problem(f, Signer(bm="no"), {}) == "블록 해시 목록이 패키지 서명과 맞지 않음"
+    assert appx.problem(f, Signer(root="AB" * 20), {}) == "패키지 서명이 Microsoft 루트로 이어지지 않음"
 
 
 def test_problem_caches_package_status(tmp_path, monkeypatch):

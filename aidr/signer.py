@@ -20,17 +20,36 @@ MS_SIGNER = "O=Microsoft Corporation"
 
 PS_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
 $enc = New-Object System.Text.UTF8Encoding $false
 $in = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $enc)
 $out = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), $enc)
 $out.AutoFlush = $true
 while ($null -ne ($line = $in.ReadLine())) {
   if ($line.StartsWith('APPX|')) {
-    $a = @{status = 'Error'; kind = ''}
+    $a = @{status = 'Error'; kind = ''; signer = ''; root = ''; bm = 'no'}
     try {
       $root = $line.Substring(5)
       $p = Get-AppxPackage -AllUsers | Where-Object { $_.InstallLocation -eq $root } | Select-Object -First 1
       if ($p) { $a.status = [string]$p.Status; $a.kind = [string]$p.SignatureKind } else { $a.status = 'NotFound' }
+      $sig = [IO.File]::ReadAllBytes((Join-Path $root 'AppxSignature.p7x'))
+      if ($sig.Length -gt 4 -and [Text.Encoding]::ASCII.GetString($sig, 0, 4) -eq 'PKCX') {
+        $cms = New-Object System.Security.Cryptography.Pkcs.SignedCms
+        $cms.Decode($sig[4..($sig.Length - 1)])
+        $cms.CheckSignature($true)
+        $cert = $cms.SignerInfos[0].Certificate
+        $a.signer = $cert.Subject
+        $ch = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+        $ch.ChainPolicy.RevocationMode = 'NoCheck'
+        [void]$ch.ChainPolicy.ExtraStore.AddRange($cms.Certificates)
+        [void]$ch.Build($cert)
+        $n = $ch.ChainElements.Count
+        if ($n -gt 0) { $a.root = $ch.ChainElements[$n - 1].Certificate.Thumbprint }
+        $want = (Get-FileHash -LiteralPath (Join-Path $root 'AppxBlockMap.xml') -Algorithm SHA256).Hash
+        $hex = [BitConverter]::ToString($cms.ContentInfo.Content).Replace('-', '')
+        $i = $hex.IndexOf('4158424D')
+        if ($i -ge 0 -and ($i % 2) -eq 0 -and $hex.Length -ge $i + 72 -and $hex.Substring($i + 8, 64) -eq $want) { $a.bm = 'yes' }
+      }
     } catch { }
     $out.WriteLine(($a | ConvertTo-Json -Compress))
     continue
@@ -106,7 +125,7 @@ class Signer:
             raise SignerError("서명 확인 응답을 읽지 못함") from None
 
     def package(self, root) -> dict:
-        """Store 앱 패키지의 무결성 상태(Status)와 서명 종류(SignatureKind). 영문자만 남긴다"""
+        """Store 앱 패키지: 상태(Status), 서명 종류, 패키지 서명(p7x) 서명자·루트 지문, 블록 해시 목록이 서명과 맞는지(bm)"""
         line = "APPX|" + str(root).replace("\r", "").replace("\n", "")
         with self._lock:
             if self._proc.poll() is not None:
@@ -116,7 +135,10 @@ class Signer:
             reply = self._proc.stdout.readline()
         try:
             data = json.loads(reply)
-            return {k: re.sub(r"[^A-Za-z]", "", str(data.get(k) or ""))[:30] for k in ("status", "kind")}
+            out = {k: re.sub(r"[^A-Za-z]", "", str(data.get(k) or ""))[:30] for k in ("status", "kind", "bm")}
+            out["signer"] = str(data.get("signer") or "")[:300]
+            out["root"] = re.sub(r"[^0-9A-Fa-f]", "", str(data.get("root") or "")).upper()
+            return out
         except (ValueError, AttributeError):
             raise SignerError("패키지 확인 응답을 읽지 못함") from None
 

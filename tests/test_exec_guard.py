@@ -22,7 +22,7 @@ class Signer:
         self.calls = []
 
     def package(self, root):
-        return getattr(self, "pkg", {"status": "Ok", "kind": "Store"})
+        return getattr(self, "pkg", {"status": "Ok", "kind": "Store", "bm": "yes", "root": ROOT, "signer": ""})
 
     def check(self, p):
         self.calls.append(p)

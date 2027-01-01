@@ -1,9 +1,12 @@
 """Store 앱(C:\\Program Files\\WindowsApps) 파일 확인 (1/1 통합 테스트에서 추가).
 
 Store 앱 DLL은 파일마다 서명하지 않고 패키지 전체에 서명한다. 그래서 파일 하나만 보면 "서명 없음"이다.
-폴더를 믿지 않고, 공식 확인을 둘 다 통과한 파일만 통과시킨다.
-- 파일: 패키지의 AppxBlockMap.xml(패키지 서명이 보증하는 파일별 64KB 블록 SHA-256 목록)과 실제 파일을 비교
-- 패키지: Windows에 서명 종류(System·Store = Microsoft 서명)와 무결성 상태(Ok)를 묻는다
+폴더를 믿지 않고, 파일에서 Microsoft 루트까지 끊김 없이 확인된 것만 통과시킨다.
+- 파일 ↔ AppxBlockMap.xml: 64KB 블록마다 SHA-256
+- AppxBlockMap.xml ↔ AppxSignature.p7x: 서명 안의 블록 해시 목록 해시(AXBM)와 실제 목록 파일
+- AppxSignature.p7x: 서명 검증 + 인증서 체인 루트가 고정한 Microsoft 루트 (Store 앱은 Microsoft Store가, 런타임 패키지는 Microsoft가 서명)
+- 패키지 상태 Ok (Windows가 손상·변조로 보지 않음)
+서명 종류(SignatureKind)는 설치 경로(Store/직접 설치)라 기준으로 쓰지 않는다 (1/1: Microsoft가 서명한 Windows App SDK가 Developer로 나옴)
 하나라도 어긋나면 이유를 돌려준다 (부르는 쪽이 차단 + 확인).
 """
 import base64
@@ -11,10 +14,11 @@ import hashlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from aidr.signer import MS_ROOTS
+
 WINDOWSAPPS = "c:\\program files\\windowsapps\\"
 SHA256 = "http://www.w3.org/2001/04/xmlenc#sha256"
 BLOCK = 64 * 1024
-OK_KINDS = ("System", "Store")
 
 
 def package_root(p: str) -> str | None:
@@ -70,6 +74,8 @@ def problem(path: str, signer, packages: dict) -> str | None:
     pkg = packages[root]
     if pkg["status"] != "Ok":
         return f"패키지 상태 {pkg['status'] or '확인 실패'}"
-    if pkg["kind"] not in OK_KINDS:
-        return f"Microsoft 서명 패키지가 아님({pkg['kind'] or '없음'})"
+    if pkg["bm"] != "yes":
+        return "블록 해시 목록이 패키지 서명과 맞지 않음"
+    if pkg["root"] not in MS_ROOTS:
+        return "패키지 서명이 Microsoft 루트로 이어지지 않음"
     return None
