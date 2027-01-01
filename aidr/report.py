@@ -75,6 +75,7 @@ def build(scan):
             "name": Path(r.get("path", "?")).name,
             "path": r.get("path", "?"),
             "sha256": r.get("sha256"),
+            "file_type": r.get("file_type"),
             "grade": grade,
             "scan_grade": scan_grade,
             "headline": HEADLINE[grade],

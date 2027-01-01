@@ -187,8 +187,6 @@
     $("watch-toggle").setAttribute("aria-checked", on ? "true" : "false");
     $("watch-folders").textContent = on ? watchFolderText() : "감시할 폴더: " + (settings.folders.length ? settings.folders.join(", ") : "내 Downloads") + " (설정에서 바꿈)";
     $("watch-q").checked = !!settings.watchQuarantine;
-    $("sbx-pill").textContent = state.data.sandbox_ready ? "준비됨" : "VM 설정 필요";
-    $("sbx-pill").className = "pill" + (state.data.sandbox_ready ? " on" : "");
     var box = clear($("watch-log")), lines = state.data.watch_log;
     if (!lines.length) { box.appendChild(el("div", "empty", "아직 감시 기록이 없습니다")); return; }
     var log = el("div", "log");
@@ -278,11 +276,12 @@
       if (it.ai.failed) d.appendChild(step("AI 분석 결과", "끝내지 못함", ["그래서 정상으로 처리하지 않았습니다"]));
       else d.appendChild(step("AI 분석 결과" + (it.ai.cached ? " (이전 분석 재사용)" : ""), it.ai.grade || "알 수 없음", it.ai.reasons));
     }
-    var det = it.sha256 && state.data && state.data.detonations ? state.data.detonations[it.sha256] : null;
-    if (det) {
-      var seen = det.reasons.concat(det.signals);
-      d.appendChild(step("샌드박스 실행 결과 (" + det.ran_at + ", " + det.seconds + "초" + (det.started ? "" : ", 실행 안 됨") + ")", det.grade,
-        seen.length ? seen : ["아무 행위도 보이지 않았습니다. VM을 알아채고 가만히 있었을 수 있어 등급은 낮추지 않았습니다"], "g" + gi(det.grade)));
+    var emu = it.sha256 && state.data && state.data.emulations ? state.data.emulations[it.sha256] : null;
+    if (emu) {
+      var seen = emu.reasons.concat(emu.signals);
+      d.appendChild(step("에뮬레이션 분석 (" + emu.at + ")", emu.grade,
+        (seen.length ? seen : ["눈에 띄는 행위가 없었습니다. 에뮬레이션은 멈추거나 속을 수 있어 등급은 낮추지 않았습니다"]).concat(emu.notes), "g" + gi(emu.grade)));
+      if (emu.capabilities.length) d.appendChild(step("capa가 찾은 능력 " + emu.capabilities.length + "개", null, emu.capabilities.slice(0, 12)));
     }
     d.appendChild(step("최종 결과", it.grade, [it.headline].concat(it.notes || []).filter(Boolean), "g" + gi(it.grade)));
     if (it.action) d.appendChild(el("div", "actbox", it.action));
@@ -297,14 +296,16 @@
       });
       resp.appendChild(q);
     }
-    if (it.grade !== "정상" && /\.(exe|com|scr|bat|cmd|ps1|vbs|js|msi)$/i.test(it.path || "")) {
-      var sb = el("button", "", det ? "샌드박스에서 다시 실행" : "샌드박스에서 실행");
+    // 에뮬레이션은 정상 구조의 PE만 된다. 예전 기록(형식 없음)은 확장자로 본다
+    var broken = (it.found || []).some(function (f) { return f.indexOf("구조 깨짐") >= 0; });
+    var isPe = !broken && (it.file_type ? it.file_type === "pe" : /\.(exe|dll|scr|com|sys)$/i.test(it.path || ""));
+    if (it.grade !== "정상" && isPe) {
+      var sb = el("button", "", emu ? "에뮬레이션 다시" : "에뮬레이션 분석");
       sb.addEventListener("click", function () {
-        if (!state.data.sandbox_ready) { toast("샌드박스 VM이 설정되지 않았습니다 (실시간 보호 화면 참고)", true); return; }
-        sb.disabled = true; sb.textContent = "VM에서 실행 중… (2~4분)";
-        withState(call("detonate", {path: it.path, days: Number(settings.days)})).then(function () {
-          toast("샌드박스 실행을 마쳤습니다"); openReport(it);
-        }, function (e) { toast(String(e), true); sb.disabled = false; sb.textContent = "샌드박스에서 실행"; });
+        sb.disabled = true; sb.textContent = "분석 중… (1분 안팎)";
+        withState(call("emulate", {path: it.path, days: Number(settings.days)})).then(function () {
+          toast("에뮬레이션 분석을 마쳤습니다"); openReport(it);
+        }, function (e) { toast(String(e), true); sb.disabled = false; sb.textContent = "에뮬레이션 분석"; });
       });
       resp.appendChild(sb);
     }

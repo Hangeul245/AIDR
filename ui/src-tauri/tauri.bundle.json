@@ -6,9 +6,9 @@
       "../../hashes/known_bad.txt": "app/hashes/known_bad.txt",
       "../../requirements.txt": "app/requirements.txt",
       "../../setup/install.ps1": "app/setup/install.ps1",
-      "../../setup/sandbox_monitor.ps1": "app/setup/sandbox_monitor.ps1",
       "C:/airm/lab/wheels/*": "app/wheels/",
-      "C:/airm/models/*": "app/models/"
+      "C:/airm/models/*": "app/models/",
+      "C:/airm/rules/capa/**/*.yml": "app/capa-rules/"
     }
   }
 }

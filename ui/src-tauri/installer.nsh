@@ -2,7 +2,7 @@
 ; 실제 확인·설치는 app\setup\install.ps1이 한다 (따로 실행해서 다시 고칠 수도 있게)
 
 !macro NSIS_HOOK_POSTINSTALL
-  DetailPrint "AIDR 실행 환경 확인: VC++ 런타임, Python 3.12, 패키지, 모델"
+  DetailPrint "AIDR 실행 환경 확인: VC++ 런타임, Python 3.13, 패키지, 모델"
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\app\setup\install.ps1" -App "$INSTDIR\app"'
   Pop $0
   ${If} $0 != 0

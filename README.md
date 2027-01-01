@@ -14,5 +14,5 @@ cd ui\src-tauri
 cargo tauri build --config tauri.bundle.json             # → target\release\bundle\nsis\AIDR_0.1.0_x64-setup.exe
 ```
 
-설치 프로그램은 파일을 깐 뒤 `setup\install.ps1`로 VC++ 런타임, Python 3.12, 가상 환경과 패키지, 모델(`C:\airm\models`)을 확인하고 없는 것만 설치한다.
+설치 프로그램은 파일을 깐 뒤 `setup\install.ps1`로 VC++ 런타임, Python 3.13(개발 PC의 .venv와 같은 버전이어야 wheel이 맞음), 가상 환경과 패키지, 모델(`C:\airm\models`)을 확인하고 없는 것만 설치한다.
 Visual Studio는 필요 없다. 실행 검사 드라이버는 설치하지 않는다 (테스트 서명이라 일반 사용자용이 아님).

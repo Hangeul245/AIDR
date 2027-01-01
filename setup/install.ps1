@@ -1,5 +1,5 @@
 ﻿# AIDR 실행 환경 확인·설치 (설치 프로그램이 부름, 따로 다시 실행해도 됨)
-# 1. VC++ 런타임  2. Python 3.12  3. venv + 패키지 (설치 파일에 든 wheel만, 인터넷·git 필요 없음)
+# 1. VC++ 런타임  2. Python 3.13  3. venv + 패키지 (설치 파일에 든 wheel만, 인터넷·git 필요 없음)
 # 4. 모델 복사 (C:\airm\models, 이미 있는 파일은 안 덮음)  5. 결과 폴더  6. 실제로 한 번 실행해 확인
 # 없는 것만 설치한다. 실패하면 0이 아닌 코드로 끝나고 C:\airm\cache\setup.log에 남긴다
 param([Parameter(Mandatory = $true)][string]$App)
@@ -49,23 +49,23 @@ else {
     Say "  설치됨"
 }
 
-# 2. Python 3.12
+# 2. Python 3.13
 function Find-Python {
-    $cands = @("$env:LOCALAPPDATA\Programs\Python\Python312\python.exe", "$env:ProgramFiles\Python312\python.exe")
+    $cands = @("$env:LOCALAPPDATA\Programs\Python\Python313\python.exe", "$env:ProgramFiles\Python313\python.exe")
     $py = Get-Command py -ErrorAction SilentlyContinue
     if ($py) {
-        try { $exe = (& py -3.12 -c "import sys; print(sys.executable)" 2>$null); if ($LASTEXITCODE -eq 0 -and $exe) { $cands = @($exe.Trim()) + $cands } } catch { }
+        try { $exe = (& py -3.13 -c "import sys; print(sys.executable)" 2>$null); if ($LASTEXITCODE -eq 0 -and $exe) { $cands = @($exe.Trim()) + $cands } } catch { }
     }
     foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
     return $null
 }
 $Python = Find-Python
-if ($Python) { Say "2/6 Python 3.12: 있음" }
+if ($Python) { Say "2/6 Python 3.13: 있음" }
 else {
-    Say "2/6 Python 3.12: 없음, 설치"
-    if (-not (Winget-Install "Python.Python.3.12" @("--scope", "user"))) { Fail 12 "winget이 없음. python.org에서 Python 3.12를 설치한 뒤 다시 실행" }
+    Say "2/6 Python 3.13: 없음, 설치"
+    if (-not (Winget-Install "Python.Python.3.13" @("--scope", "user"))) { Fail 12 "winget이 없음. python.org에서 Python 3.13를 설치한 뒤 다시 실행" }
     $Python = Find-Python
-    if (-not $Python) { Fail 12 "Python 3.12 설치가 확인되지 않음" }
+    if (-not $Python) { Fail 12 "Python 3.13 설치가 확인되지 않음" }
     Say "  설치됨"
 }
 
@@ -93,6 +93,10 @@ if (Test-Path "$App\models") {
     }
     Say "4/6 모델: 새로 복사 $n개 (이미 있는 건 그대로)"
 } else { Say "4/6 모델: 설치 파일에 없음, ML 판정 없이 동작" }
+if ((Test-Path "$App\capa-rules") -and -not (Test-Path "$Airm\rules\capa")) {
+    Copy-Item "$App\capa-rules" "$Airm\rules\capa" -Recurse
+    Say "  capa 규칙 복사 (에뮬레이션 분석용)"
+}
 
 # 5. 결과 폴더
 Say "5/6 결과 폴더: $Airm (검사 기록, 격리함, 캐시)"

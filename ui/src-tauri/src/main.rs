@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use tauri::Manager;
 
-const OWN_ERRORS: [&str; 4] = ["격리 실패:", "복구 실패:", "검토 작업 실패:", "샌드박스 실패:"];
+const OWN_ERRORS: [&str; 4] = ["격리 실패:", "복구 실패:", "검토 작업 실패:", "에뮬레이션 실패:"];
 
 // 설치본: aidr-ui.exe 옆 app 폴더 (설치 프로그램이 거기에 파이썬 코드와 .venv를 둔다). 개발 중: 저장소
 fn repo() -> PathBuf {
@@ -106,20 +106,20 @@ async fn quarantine_add(path: String, days: u32) -> Result<String, String> {
     .await
 }
 
-// 샌드박스 실행: 격리된 VirtualBox VM 안에서만 실행한다 (파이썬 aidr.detonate). 여기서는 파일과 확장자만 확인
+// 에뮬레이션 분석: 파이썬 aidr.emulate (Speakeasy + capa, 격리 작업 프로세스 안). 여기서는 파일과 확장자만 확인
 #[tauri::command]
-async fn detonate(path: String, days: u32) -> Result<String, String> {
+async fn emulate(path: String, days: u32) -> Result<String, String> {
     let p = Path::new(&path);
     let ok_ext = p
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| ["exe", "com", "scr", "bat", "cmd", "ps1", "vbs", "js", "msi"].contains(&e.to_ascii_lowercase().as_str()))
+        .map(|e| ["exe", "dll", "scr", "com", "sys"].contains(&e.to_ascii_lowercase().as_str()))
         .unwrap_or(false);
     if !p.is_file() || !ok_ext {
-        return Err("샌드박스에서 실행할 수 있는 파일이 아닙니다".to_string());
+        return Err("에뮬레이션으로 분석할 수 있는 파일이 아닙니다".to_string());
     }
     blocking(move || {
-        run(&["detonate", path.as_str(), "--json"])?;
+        run(&["emulate", path.as_str(), "--json"])?;
         state_now(days)
     })
     .await
@@ -318,7 +318,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            state, scan, detonate, quarantine_add, quarantine_restore, review_decide, review_undo, home_dirs,
+            state, scan, emulate, quarantine_add, quarantine_restore, review_decide, review_undo, home_dirs,
             watch_status, watch_start, watch_stop, confirm_id, confirm_show, confirm_answer
         ])
         .build(tauri::generate_context!())

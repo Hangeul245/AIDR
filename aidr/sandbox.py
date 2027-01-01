@@ -392,7 +392,11 @@ def run(code, memory_mb=MEMORY_LIMIT_MB, timeout=30, data=b"", peak=None):
 
 def grant_dirs():
     """(폴더, 하위까지 상속) 목록. 저장소 루트는 주지 않는다 (aidr 패키지만, load_aidr_code 참고)."""
-    return [(EMBED_PYTHON.parent, True), (Path(sys.prefix).resolve(), True), (REPO / "aidr", True)]
+    dirs = [(EMBED_PYTHON.parent, True), (Path(sys.prefix).resolve(), True), (REPO / "aidr", True)]
+    capa_rules = Path(os.environ.get("AIDR_CAPA_RULES", r"C:\airm\rules\capa"))
+    if capa_rules.is_dir():
+        dirs.append((capa_rules, True))   # 에뮬레이션 분석의 capa 규칙 (읽기만)
+    return dirs
 
 
 def _icacls(sid_str, grant):

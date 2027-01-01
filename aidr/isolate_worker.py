@@ -10,14 +10,16 @@ import json
 import os
 import sys
 
-from aidr import macro_scan, pe_features, script_scan
+from aidr import emulate, macro_scan, pe_features, script_scan
 
 TASKS = {
     "pe_raw": pe_features.extract_bytes,
     "script": script_scan.scan_script,
     "macro": macro_scan.scan_macro,
+    "emulate": emulate.emulate_bytes,   # 에뮬레이션 (Speakeasy)
+    "capa": emulate.capa_bytes,         # 능력 찾기 (capa)
 }
-EXPECTED_ERRORS = (pe_features.FeatureError, macro_scan.MacroError)   # 예상한 실패는 ok: false로 답하고 계속
+EXPECTED_ERRORS = (pe_features.FeatureError, macro_scan.MacroError, emulate.EmulateError)   # 예상한 실패는 ok: false로 답하고 계속
 
 
 def serve(inp, out):
