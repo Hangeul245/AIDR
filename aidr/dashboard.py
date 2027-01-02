@@ -20,7 +20,7 @@ from pathlib import Path
 
 RISK = ("악성", "의심")
 GRADES = ("악성", "의심", "검토 필요", "정상")
-RANK = {"정상": 0, "검토 필요": 1, "의심": 2, "악성": 3}
+from aidr.grades import ORDER as RANK
 ENGINES = ("해시", "YARA", "ML", "스크립트", "매크로", "AI", "오류")
 ENGINE_PREFIX = (("악성 해시", "해시"), ("YARA", "YARA"), ("ML", "ML"), ("스크립트", "스크립트"), ("매크로", "매크로"))
 MAX_ALERTS = 300
@@ -91,7 +91,8 @@ def build(records, days=7, now=None, status=None):
     if records:
         last = records[-1]
         latest = {"root": last.get("root"), "scanned_at": last.get("scanned_at"), "llm": bool(last.get("llm")),
-                  "summary": last.get("summary", {}), "items": last.get("items", [])}
+                  "summary": last.get("summary", {}), "items": last.get("items", []),
+                  "missing_engines": list(last.get("missing_engines") or [])}   # 앱 검사 화면의 '기능 축소' (0.1.5 리뷰: 안 넘겨서 안 나왔다)
     alerts.sort(key=lambda a: (-a["scan"], -RANK.get(a.get("grade"), 0), a.get("name", "")))
     return {
         "generated_at": now.strftime("%Y-%m-%d %H:%M"),
@@ -123,10 +124,15 @@ def engine_status(hash_paths, rules_path, models_path, feed_path=None):
             continue
     rules = None
     for rp in ([rules_path] if isinstance(rules_path, (str, Path)) else rules_path):   # 저장소 규칙 + 저장소 밖 규칙(있으면)
-        try:
-            n = len(RULE_LINE.findall(Path(rp).read_text(encoding="utf-8", errors="replace")))
-        except OSError:
+        if not Path(rp).is_file():   # 규칙 파일이 없으면 json이 남아 있어도 세지 않는다 (0.1.5 검증 3)
             continue
+        try:   # rules-update가 적어 둔 개수 (큰 규칙 파일을 버튼마다 읽지 않게, 0.1.5 리뷰 4)
+            n = int(json.loads(Path(rp).with_suffix(".json").read_text(encoding="utf-8"))["rules"])
+        except (OSError, ValueError, KeyError, TypeError):
+            try:
+                n = len(RULE_LINE.findall(Path(rp).read_text(encoding="utf-8", errors="replace")))
+            except OSError:
+                continue
         rules = (rules or 0) + n
     feed = None
     if feed_path:

@@ -113,7 +113,8 @@ class Worker:
 
         def talk():
             try:
-                proc.stdin.write(header + data)
+                proc.stdin.write(header)   # 붙여서 쓰면 최대 64MB를 한 번 더 복사한다 (0.1.5 리뷰)
+                proc.stdin.write(data)
                 proc.stdin.flush()
                 box.append(proc.stdout.readline())
             except (OSError, ValueError):   # 파이프가 끊겼거나 닫힘

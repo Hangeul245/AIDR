@@ -113,7 +113,8 @@ def extract_folder(root, out_path, limit=None, label=None, recursive=False):
 
 def summarize(jsonl_path):
     """기준선 요약: 백신이 의심 신호로 보는 항목이 정상 파일에서 얼마나 나오는지."""
-    rows = [json.loads(line) for line in Path(jsonl_path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    with open(jsonl_path, encoding="utf-8") as f:   # 줄마다 읽는다 (splitlines는 JSON 안의 U+2028에서도 자른다, 0.1.5 리뷰 8)
+        rows = [json.loads(line) for line in f if line.strip()]
     n = len(rows)
     if n == 0:
         return {"files": 0}

@@ -6,7 +6,7 @@
 """
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DEFAULT_DIR = Path(r"C:\airm\cache\scans")
@@ -37,10 +37,16 @@ def save(rep, scanned_at_iso, folder=None, keep=KEEP):
     return path
 
 
-def load(folder=None):
-    """오래된 것부터 기록 목록. 읽을 수 없거나 모양이 틀린 파일은 건너뛴다."""
+def load(folder=None, days=None):
+    """오래된 것부터 기록 목록. 읽을 수 없거나 모양이 틀린 파일은 건너뛴다.
+    days를 주면 파일 이름의 날짜로 열기 전에 거른다 (이름은 UTC라 하루 여유). 마지막 검사는 오래됐어도 화면에 필요해서 남긴다
+    (0.1.5 리뷰 5: 7일 치 화면에 기록 200개를 전부 읽던 것)"""
+    paths = sorted(Path(folder or default_dir()).glob("scan-*.json"))
+    if days:
+        cut = (datetime.now(timezone.utc) - timedelta(days=days + 1)).strftime("scan-%Y%m%d")
+        paths = [p for p in paths[:-1] if p.name >= cut] + paths[-1:]
     out = []
-    for p in sorted(Path(folder or default_dir()).glob("scan-*.json")):
+    for p in paths:
         try:
             rec = json.loads(p.read_text(encoding="utf-8"))
             datetime.fromisoformat(rec["scanned_at_iso"])

@@ -79,7 +79,10 @@ class Guard:
         self.notify = notify
         self.record = record
         self.sha256 = sha256
-        self._lock = threading.Lock()   # 캐시·검토·허용권·기준선 파일을 한 번에 하나만 쓴다
+        self._lock = threading.Lock()   # 검토·허용권·기준선 파일을 한 번에 하나만 쓴다
+        # 전체 검사는 따로 한 번에 하나만. 같은 잠금을 쓰면 뒤에서 도는 긴 검사 동안 허용권 확인이 기다리다
+        # 드라이버 10초를 넘겨, 실행은 막히고 허용권만 없어질 수 있었다 (0.1.5 리뷰 2)
+        self._scan_lock = threading.Lock()
         self._ok_dlls = set()
         self._packages = {}   # Store 앱 패키지 상태 캐시
         self.own = set(own)
@@ -130,7 +133,7 @@ class Guard:
         """서명 있는 처음 보는 프로그램: 허용한 뒤 전체 검사. 막을 등급이면 기록 (결과는 캐시에 남아 다음 실행부터 known에 걸림)"""
         def work():
             try:
-                with self._lock:
+                with self._scan_lock:
                     r = self.scan(Path(p))
             except Exception as e:
                 # 허용한 뒤 하는 검사가 실패하면 조용히 사라지던 것 → 검토 필요로 남긴다 (1/2 감사 3)
@@ -170,7 +173,7 @@ class Guard:
                 self._add_baseline(*value)
                 return True, None
             if kind == "scan":
-                with self._lock:
+                with self._scan_lock:
                     value = self.scan(Path(p))
                 if not blocks(value):
                     return True, value

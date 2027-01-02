@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use tauri::Manager;
@@ -239,20 +240,39 @@ fn stop_child(w: &mut Watch) {
     w.folders.clear();
 }
 
+// 감시 명령은 async + blocking: async가 아닌 명령은 화면 스레드에서 돌아서, 0.8초 기다리기와 taskkill 동안
+// 앱 창이 멈췄다 (0.1.5 리뷰 3). 상태(Mutex<Watch>)는 AppHandle로 작업 스레드 안에서 꺼낸다
 #[tauri::command]
-fn watch_status(w: tauri::State<Mutex<Watch>>) -> String {
-    watch_json(&mut w.lock().unwrap())
+async fn watch_status(app: tauri::AppHandle) -> Result<String, String> {
+    blocking(move || {
+        let st = app.state::<Mutex<Watch>>();
+        let mut w = st.lock().map_err(|_| "감시 상태를 읽지 못했습니다".to_string())?;
+        let json = watch_json(&mut w);
+        Ok(json)
+    })
+    .await
 }
 
 #[tauri::command]
-fn watch_start(w: tauri::State<Mutex<Watch>>, folders: Vec<String>, quarantine: bool) -> Result<String, String> {
+async fn watch_start(app: tauri::AppHandle, folders: Vec<String>, quarantine: bool) -> Result<String, String> {
     if folders.len() > 16 {
         return Err("감시 폴더는 16개까지입니다".to_string());
     }
     if let Some(bad) = folders.iter().find(|f| !Path::new(f.as_str()).is_dir()) {
         return Err(format!("폴더가 아닙니다: {}", bad.chars().filter(|c| !c.is_control()).take(120).collect::<String>()));
     }
-    let mut w = w.lock().unwrap();
+    blocking(move || start_watch(&app, folders, quarantine)).await
+}
+
+// 앱을 끄는 중이면 감시를 새로 켜지 않는다. 종료 정리가 끝난 뒤 작업 스레드가 감시를 켜는 틈이 있었다 (0.1.5 검증 4)
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+fn start_watch(app: &tauri::AppHandle, folders: Vec<String>, quarantine: bool) -> Result<String, String> {
+    let st = app.state::<Mutex<Watch>>();
+    let mut w = st.lock().map_err(|_| "감시 상태를 읽지 못했습니다".to_string())?;
+    if CLOSING.load(Ordering::SeqCst) {
+        return Err("앱을 끄는 중입니다".to_string());
+    }
     stop_child(&mut w);
     let mut args: Vec<&str> = vec!["watch"];
     args.extend(folders.iter().map(|s| s.as_str()));
@@ -276,10 +296,15 @@ fn watch_start(w: tauri::State<Mutex<Watch>>, folders: Vec<String>, quarantine: 
 }
 
 #[tauri::command]
-fn watch_stop(w: tauri::State<Mutex<Watch>>) -> String {
-    let mut w = w.lock().unwrap();
-    stop_child(&mut w);
-    watch_json(&mut w)
+async fn watch_stop(app: tauri::AppHandle) -> Result<String, String> {
+    blocking(move || {
+        let st = app.state::<Mutex<Watch>>();
+        let mut w = st.lock().map_err(|_| "감시 상태를 읽지 못했습니다".to_string())?;
+        stop_child(&mut w);
+        let json = watch_json(&mut w);
+        Ok(json)
+    })
+    .await
 }
 
 // 실행 전 확인 창 (7주차). `aidr-ui --confirm <요청 ID>`로 켜지면 작은 확인 창이 된다.
@@ -346,6 +371,7 @@ fn main() {
         .expect("AIDR 화면을 시작하지 못했습니다")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                CLOSING.store(true, Ordering::SeqCst); // 먼저 표시하고 잠금을 잡는다: 켜는 중이던 감시도 아래에서 끈다
                 if let Some(w) = app.try_state::<Mutex<Watch>>() {
                     stop_child(&mut w.lock().unwrap());
                 }

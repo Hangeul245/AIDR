@@ -11,7 +11,6 @@ from datetime import datetime
 from pathlib import Path
 
 ORDER = ("악성", "의심", "검토 필요", "정상")
-RANK = {"정상": 0, "검토 필요": 1, "의심": 2, "악성": 3}
 
 HEADLINE = {
     "악성": "악성 코드로 판정했습니다",

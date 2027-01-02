@@ -80,7 +80,6 @@ RETRY_SECONDS = 5   # 통과 못 한 패키지 결과를 다시 묻기까지 (�
 # 같은 패키지를 먼저 묻는 요청의 답을 기다리는 최대 초. 먼저 묻는 쪽이 서명 확인(차례+답)을 다 쓰는 만큼 기다리고,
 # 기다린 쪽은 직접 묻지 않는다 → 어느 쪽이든 드라이버 10초 안 (0.1.4 2차 검증 1: 1.5초라 바쁠 때 정상 앱이 막히던 것)
 ASK_WAIT = TURN_WAIT + REPLY_WAIT + 0.5
-_locks_guard = threading.Lock()
 
 
 def problem(path: str, signer, packages: dict, clock=time.monotonic) -> str | None:
@@ -134,8 +133,7 @@ def _held(packages, root, clock):
 
 
 def _lock_for(packages, root):
-    with _locks_guard:
-        return packages.setdefault(("lock", root), threading.Lock())
+    return packages.setdefault(("lock", root), threading.Lock())   # dict.setdefault는 한 번에 끝나서 따로 잠그지 않는다
 
 
 def package_problem(pkg) -> str | None:

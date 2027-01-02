@@ -180,7 +180,7 @@ def _BytesExtractor(base, vw, buf):
 
 def judge(emu, caps):
     """요약 → (등급, 근거, 약한 신호, 능력 목록 문장). emu·caps는 None일 수 있다 (실패)."""
-    rank = {"정상": 0, "검토 필요": 1, "의심": 2, "악성": 3}
+    from aidr.grades import ORDER as rank
     grade, reasons, signals = "정상", [], []
 
     def up(g):

@@ -15,6 +15,7 @@ python -m aidr features <폴더> --out 특징.jsonl [--limit N] [--label 0] [--r
 python -m aidr isr [--llm] [--no-prepare] [--split all|dev|test] [--repeats N] [--by goal,variant] [--out 결과.json]   (인젝션 세트 ISR 측정)
 """
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -227,7 +228,6 @@ def main(argv=None) -> int:
         print(f"결과 캐시 재사용: {report['cached']}개", file=sys.stderr)
     if args.quarantine:
         _quarantine_malicious(report)
-    text = json.dumps(report, ensure_ascii=False, indent=2)
     from aidr import report as user_report
     rep = user_report.build(report)
     say = (lambda *a: None) if args.quiet else print
@@ -241,12 +241,12 @@ def main(argv=None) -> int:
     if args.report:
         args.report.write_text(user_report.render_html(rep), encoding="utf-8")
         say(f"리포트 저장 → {args.report}")
-    if args.out:
-        args.out.write_text(text, encoding="utf-8")
+    if args.out:   # 결과 JSON은 쓸 곳이 있을 때만 만든다 (앱은 --quiet, 0.1.5 리뷰 6)
+        args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         say(f"검사 완료: {report['total']}개, 결과 저장 → {args.out}")
         say("요약:", report["summary"])
-    else:
-        say(text)
+    elif not args.quiet:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -460,8 +460,9 @@ def _guard_record(reviews):
 
     def record(result):
         try:
-            if reviews.add(result):
-                reviews.save()
+            with getattr(reviews, "lock", contextlib.nullcontext()):   # 추가와 저장을 한 번에 (0.1.5 검증 1)
+                if reviews.add(result):
+                    reviews.save()
         except (OSError, ValueError) as e:
             print(f"경고: 검토 대기에 저장 못 함 ({type(e).__name__})", file=sys.stderr, flush=True)
         name = PureWindowsPath(str(result.get("path") or "?")).name   # 드라이버가 주는 경로는 Windows 형식
@@ -609,7 +610,7 @@ def _state(args):
     """앱이 한 번에 받아 가는 화면 데이터. 파일 이름·경로는 제어 문자를 ?로 바꿔서 넘긴다."""
     from aidr import dashboard, history, quarantine
     status = dashboard.engine_status(DEFAULT_HASHES, [DEFAULT_RULES, *DEFAULT_EXTRA_RULES], DEFAULT_MODELS, feeds.DEFAULT_OUT)
-    data = {"dashboard": dashboard.build(history.load(args.history), days=args.days, status=status)}
+    data = {"dashboard": dashboard.build(history.load(args.history, args.days), days=args.days, status=status)}
     quar = []
     for item in quarantine.list_items(quarantine.DEFAULT_DIR):
         path = _clean(item.get("original_path", "?"))
@@ -658,7 +659,7 @@ def _state(args):
 def _dashboard(args):
     from aidr import dashboard, history
     status = dashboard.engine_status(DEFAULT_HASHES, [DEFAULT_RULES, *DEFAULT_EXTRA_RULES], DEFAULT_MODELS, feeds.DEFAULT_OUT)
-    data = dashboard.build(history.load(args.history), days=args.days, status=status)
+    data = dashboard.build(history.load(args.history, args.days), days=args.days, status=status)
     if args.json:
         print(json.dumps(data, ensure_ascii=False))
         return 0

@@ -7,9 +7,11 @@
 - 로그와 안 맞는 "정상" 판정은 쓰지 않는다 (review.json만 고친 위조). "악성"은 안 맞아도 쓴다 (로그를 망가뜨려 지우지 못하게)
 - watch가 켜진 동안 다른 창에서 판정할 수 있어서, 파일이 바뀌었으면 쓰기 전에 다시 읽는다
 """
+import functools
 import json
 import os
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -40,10 +42,21 @@ def _valid(raw):
         and (i.get("decision") is None or (i["decision"] in DECISIONS and isinstance(i.get("decided_at"), str))) for i in raw.values())
 
 
+def _locked(fn):
+    """같은 Reviews를 여러 스레드가 쓴다 (guard: 전체 검사의 lookup과 기록의 add·save). 읽기와 쓰기가 겹치면
+    기록이 빠지거나 저장이 실패했다 (0.1.5 검증 1·5)"""
+    @functools.wraps(fn)
+    def wrap(self, *a, **kw):
+        with self.lock:
+            return fn(self, *a, **kw)
+    return wrap
+
+
 class Reviews:
     """sha256 → {"name", "grade", "reasons", "first_seen", "last_seen", "count"} + 판정했으면 {"decision", "decided_at"}"""
 
     def __init__(self, path, log_path):
+        self.lock = threading.RLock()   # 안에서 다시 잡아도 되게 (remember → add·save)
         self.path = Path(path)
         self.log_path = Path(log_path)
         self.items = {}
@@ -84,6 +97,7 @@ class Reviews:
         else:
             self.items, self.stamp, self.readable = raw, stamp, True
 
+    @_locked
     def save(self):
         # shortcut: 읽기와 쓰기 사이 몇 ms에 다른 창이 쓴 것은 덮어쓴다, 여러 프로세스가 자주 쓰게 되면 파일 잠금으로
         if not self.readable:
@@ -94,6 +108,7 @@ class Reviews:
         os.replace(tmp, self.path)
         self.stamp = self._stamp()
 
+    @_locked
     def add(self, result):
         """검토 필요·의심이고 아직 판정되지 않았으면 대기열에 넣거나 횟수를 올리고 True. 저장은 save()."""
         sha = result.get("sha256")
@@ -122,6 +137,7 @@ class Reviews:
         }
         return True
 
+    @_locked
     def remember(self, results):
         """검사 결과들을 대기열에 넣고 저장한다. 저장 실패가 검사를 멈추지는 않는다."""
         self._refresh()
@@ -132,6 +148,7 @@ class Reviews:
         except OSError:
             print("검토 대기열을 저장하지 못함 (검사 결과는 그대로)", file=sys.stderr)
 
+    @_locked
     def lookup(self, sha256):
         """관리자 판정("정상"/"악성"). 없으면 None, 로그와 안 맞는 정상 판정이면 UNCONFIRMED."""
         self._refresh()
@@ -173,6 +190,7 @@ class Reviews:
     def decided(self):
         return {sha: i for sha, i in self.items.items() if i.get("decision")}
 
+    @_locked
     def decide(self, prefix, verdict):
         """대기 항목 하나를 판정한다. 전체 해시를 돌려준다."""
         if verdict not in DECISIONS:
@@ -184,6 +202,7 @@ class Reviews:
         self._save_or_error()
         return sha
 
+    @_locked
     def undo(self, prefix):
         """판정을 지우고 대기열로 되돌린다. 전체 해시를 돌려준다."""
         self._refresh()

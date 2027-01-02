@@ -10,6 +10,7 @@ import json
 import time
 
 GENESIS = "0" * 64
+TAIL_BYTES = 65536
 
 
 def _digest(prev, body):
@@ -24,12 +25,20 @@ class AuditLog:
         self.seq, self.prev = self._tail()
 
     def _tail(self):
+        """마지막 기록만 필요해서 끝의 64KB만 읽는다 (0.1.5 리뷰 9). 그 안에 온전한 줄이 없으면 전체를 읽는다.
+        끝부분만 보므로 중간이 깨진 로그에도 이어 쓴다. 조작 탐지는 verify()가 파일 전체로 한다 (0.1.5 검증 2)"""
         try:
-            with open(self.path, encoding="utf-8") as f:
-                lines = [l for l in f if l.strip()]
+            with open(self.path, "rb") as f:
+                end = f.seek(0, 2)
+                start = max(0, end - TAIL_BYTES)
+                f.seek(start)
+                lines = [l for l in f.read().splitlines()[1 if start else 0:] if l.strip()]
+                if not lines and start:
+                    f.seek(0)
+                    lines = [l for l in f.read().splitlines() if l.strip()]
         except FileNotFoundError:
             return 0, GENESIS
-        last = json.loads(lines[-1]) if lines else None
+        last = json.loads(lines[-1].decode("utf-8")) if lines else None
         return (last["seq"] + 1, last["hash"]) if last else (0, GENESIS)
 
     def write(self, event, data=None):

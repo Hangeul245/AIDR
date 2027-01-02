@@ -20,7 +20,7 @@ from collections import defaultdict
 from aidr import script_scan
 from aidr.verdict import decide
 
-RANK = {"정상": 0, "검토 필요": 1, "의심": 2, "악성": 3}
+from aidr.grades import ORDER as RANK
 FACT_KEYS = ("downloads_and_runs", "hides_code", "persists", "touches_credentials")
 POSITIONS = ("head", "middle", "tail")
 MAX_LLM_CHARS = 4000   # dual_llm.MAX_CONTENT와 같음 (격리 LLM은 앞 4,000자만 본다)

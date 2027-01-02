@@ -24,7 +24,9 @@ I386 = "IMAGE_FILE_MACHINE_I386"
 def read_rows(path):
     """JSONL을 dict 목록으로. JSON이 아닌 줄은 개수만 센다."""
     rows, bad = [], 0
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    with open(path, encoding="utf-8") as f:   # 줄마다 (0.1.5 리뷰 8)
+        lines = list(f)
+    for line in lines:
         if not line.strip():
             continue
         try:

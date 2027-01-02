@@ -103,11 +103,7 @@ class Requests:
         return req_id
 
     def show(self, req_id) -> dict:
-        data = self._read(req_id)
-        if not valid_id(req_id):
-            raise ConfirmError
-        if self.clock() - data["created"] >= REQUEST_SECONDS:
-            raise ConfirmError
+        data = self._read(req_id)   # id 형식과 시간은 _read가 확인한다
         sha = data.pop("sha256", None) or ""   # 읽지 못한 파일은 해시가 None으로 저장된다 (1/2 검증 11)
         data["sha256_prefix"] = sha[:12] if isinstance(sha, str) else ""
         return data

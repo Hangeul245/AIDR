@@ -22,8 +22,12 @@ class QuarantineError(Exception):
     pass
 
 
+_XOR = bytes(b ^ KEY for b in range(256))
+
+
 def _xor(data: bytes) -> bytes:
-    return bytes(b ^ KEY for b in data)
+    """바이트마다 KEY와 XOR. 표로 바꿔 C 속도로 (64MB에서 파이썬 반복 6,400만 번이던 것, 0.1.5 리뷰 1). 결과는 같다"""
+    return data.translate(_XOR)
 
 
 def _sha256_bytes(data: bytes) -> str:

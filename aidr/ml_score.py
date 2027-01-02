@@ -5,8 +5,6 @@
 - 실패는 MLError로 올린다 → scanner가 검토 필요로 처리
 - 점수와 임계값 숫자는 결과에 남기지 않는다 (단계 이름만)
 """
-import numpy as np
-
 from aidr import isolate, pe_features
 from aidr.verdict import ml_level
 
@@ -46,6 +44,7 @@ class Model:
             if isinstance(machine, str) and machine.startswith("IMAGE_FILE_MACHINE_") and machine != "IMAGE_FILE_MACHINE_UNKNOWN":
                 return "skip"
             raise MLError("PE 기계 종류를 읽지 못함")
+        import numpy as np   # state·격리·검토 명령은 필요 없어서 쓸 때만 (0.1.5 리뷰 4)
         extractor = self.extractor or pe_features._get_extractor()
         try:
             vec = np.asarray(extractor.process_raw_features(raw), dtype=np.float32)
